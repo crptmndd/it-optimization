@@ -78,7 +78,8 @@ export async function answerQuestion(
     const since =
       query.when === "today" ? today : shiftDays(today, query.when === "any" ? -30 : -7);
     where.completedAt = { gte: since };
-    rows = (await findTaskRows(viewer, where, { open: false })).sort(
+    // С архивом: принятые «Проверено» задачи тоже закрыты, иначе их нигде не видно.
+    rows = (await findTaskRows(viewer, where, { open: false, archived: true })).sort(
       (a, b) => (b.completedAt?.getTime() ?? 0) - (a.completedAt?.getTime() ?? 0),
     );
   } else {

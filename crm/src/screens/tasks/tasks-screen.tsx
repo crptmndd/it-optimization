@@ -1,4 +1,12 @@
-import { CalendarDays, Check, Columns3, List as ListIcon, Plus, X } from "lucide-react";
+import {
+  CalendarDays,
+  Check,
+  ClipboardCheck,
+  Columns3,
+  List as ListIcon,
+  Plus,
+  X,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "@/api/client";
 import { FilterToolbar } from "@/components/filter-toolbar";
@@ -62,9 +70,10 @@ import {
   type TaskFormValues,
 } from "./task-form";
 import { TaskModal } from "./task-modal";
+import { WeekReview } from "./week-review";
 
 type TabKey = "open" | "overdue" | "done" | "archive";
-type TaskView = "list" | "board" | "calendar";
+type TaskView = "list" | "board" | "calendar" | "week";
 type BoardBy = "status" | "projects";
 
 const BOARD_BY_KEY = "crm.tasks.boardBy";
@@ -204,8 +213,10 @@ export function TasksScreen() {
    */
   const [archive, setArchive] = useState<Task[] | null>(null);
   const archiveOpen = view === "list" && tab === "archive";
+  // Итогам недели архив нужен так же: принятые «Проверено» задачи лежат только там.
+  const needArchive = archiveOpen || view === "week";
   useEffect(() => {
-    if (!archiveOpen || tasks === null) return;
+    if (!needArchive || tasks === null) return;
     let alive = true;
     listTasks({
       // Все статусы: руками в архив убирают и открытые.
@@ -225,7 +236,7 @@ export function TasksScreen() {
     return () => {
       alive = false;
     };
-  }, [archiveOpen, tasks, developer, debouncedSearch]);
+  }, [needArchive, tasks, developer, debouncedSearch]);
 
   /**
    * Запись ждёт ответ сервера, и за это время срез могли переключить. Перезагрузка идёт
@@ -422,7 +433,9 @@ export function TasksScreen() {
   );
 
   // На доске и в календаре видно всё сразу, срез там ничего бы не значил.
-  const nothing = view === "list" ? shown.length === 0 : tasks?.length === 0;
+  // Итоги недели сами говорят, что неделя пуста: у них свои пустые состояния.
+  const nothing =
+    view === "week" ? false : view === "list" ? shown.length === 0 : tasks?.length === 0;
 
   /** Открыт срез по человеку — на него. Сотрудник видит только своё — на себя. */
   const assignees = developer
@@ -482,6 +495,7 @@ export function TasksScreen() {
             { value: "list", label: "Список", icon: ListIcon },
             { value: "board", label: "Доска", icon: Columns3 },
             { value: "calendar", label: "Календарь", icon: CalendarDays },
+            { value: "week", label: "Итоги недели", icon: ClipboardCheck },
           ],
         }}
       />
@@ -493,7 +507,7 @@ export function TasksScreen() {
       )}
 
       <div className="mt-5">
-        {tasks === null || (archiveOpen && archive === null) ? (
+        {tasks === null || (needArchive && archive === null) ? (
           <LoadingRows />
         ) : nothing && error ? null : nothing ? (
           <EmptyState
@@ -515,6 +529,20 @@ export function TasksScreen() {
                     ? "Задач с истёкшим сроком нет."
                     : "Заведите первую задачу — кнопка справа сверху."
             }
+          />
+        ) : view === "week" ? (
+          <WeekReview
+            tasks={tasks}
+            archive={archive ?? []}
+            renderRow={(task) => (
+              <TaskRow
+                key={task.id}
+                task={task}
+                onToggle={() => void toggleDone(task)}
+                onOpen={() => setEditing(task)}
+                onChecked={admin ? () => markChecked(task) : undefined}
+              />
+            )}
           />
         ) : view === "calendar" ? (
           <MonthCalendar
@@ -835,10 +863,12 @@ function TaskRow({
         </span>
       </button>
 
-      {/* Рядом с датой закрытия, но вне кнопки строки: кнопка в кнопке — ошибка разметки. */}
-      {canCheck(task, onChecked) && (
-        <span className="flex shrink-0 items-center pr-4">
-          <CheckedButton onChecked={onChecked!} />
+      {/* Рядом с датой закрытия, но вне кнопки строки: кнопка в кнопке — ошибка разметки.
+          Место под неё есть у каждой сделанной задачи, и у уже принятой тоже: иначе в
+          итогах недели колонки строк с кнопкой и без неё съезжали. */}
+      {onChecked && task.status === "done" && (
+        <span className="flex w-[7.5rem] shrink-0 items-center justify-end pr-4">
+          {canCheck(task, onChecked) && <CheckedButton onChecked={onChecked} />}
         </span>
       )}
     </li>

@@ -7,6 +7,7 @@ import { prisma } from "../db.js";
 import { canIntake, env } from "../env.js";
 import { buildDigest } from "./digest.js";
 import { archiveMessage, myTasksMessage } from "./my-tasks.js";
+import { weeklyReport } from "./weekly.js";
 import { consumePending } from "./pending.js";
 import { handleTaskAction, isTaskAction } from "./task-actions.js";
 import { handleCardAction } from "./intake/cards.js";
@@ -70,6 +71,7 @@ const HELP = [
   ...INTAKE_HELP,
   "<b>/tasks</b> — все ваши открытые задачи",
   "<b>/archive</b> — ваши задачи в архиве",
+  "<b>/week</b> — итоги недели: что закрыто и что не сделано",
   ...(canIntake ? ["<b>/task</b> текст — поставить задачу"] : []),
   "<b>/today</b> — что горит прямо сейчас",
   "<b>/chatid</b> — идентификатор этого чата",
@@ -243,7 +245,7 @@ async function handleCommand(
     return;
   }
 
-  if (command === "/tasks" || command === "/archive") {
+  if (command === "/tasks" || command === "/archive" || command === "/week") {
     // Список личный: в группе его увидели бы все, а там сидят и те, кому он не нужен.
     if (!isPrivateChat(chatId)) {
       await trySendMessage(chatId, "Свои задачи я показываю в личном чате.", log);
@@ -263,7 +265,11 @@ async function handleCommand(
     const list =
       command === "/archive"
         ? await archiveMessage(viewer)
-        : await myTasksMessage(viewer);
+        : command === "/week"
+          ? ((await weeklyReport(viewer)) ?? {
+              text: "📊 За эту неделю ничего не закрыто и ничего не просрочено.",
+            })
+          : await myTasksMessage(viewer);
     await trySendMessage(chatId, list.text, log, 3, list.keyboard);
     return;
   }
@@ -310,6 +316,7 @@ async function handleCommand(
 const PRIVATE_COMMANDS = [
   { command: "tasks", description: "Мои задачи" },
   { command: "archive", description: "Мои задачи в архиве" },
+  { command: "week", description: "Итоги недели" },
   { command: "today", description: "Что горит сегодня" },
   ...(canIntake ? [{ command: "task", description: "Поставить задачу" }] : []),
   { command: "help", description: "Что умеет бот" },

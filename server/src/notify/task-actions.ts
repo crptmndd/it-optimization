@@ -18,6 +18,7 @@ import { countFiles, isPrivateChat } from "./notifications.js";
 import { askForInput } from "./pending.js";
 import { answerQuestion, recallQuestion } from "./questions.js";
 import { deadlinesList } from "./reminders.js";
+import { weeklyReport } from "./weekly.js";
 import { handleEdit } from "./task-edit.js";
 import { sendTaskFiles } from "./task-files.js";
 import {
@@ -78,6 +79,12 @@ async function listFor(
     );
   }
   if (kind === "a") return archiveMessage(viewer);
+  if (kind === "w") {
+    return (
+      (await weeklyReport(viewer)) ??
+      renderTaskList("📊 За эту неделю задач нет.", [], "w")
+    );
+  }
   if (kind === "q") {
     const asked = recallQuestion(chatId, messageId);
     if (asked) return answerQuestion(viewer, asked);

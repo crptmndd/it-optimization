@@ -20,7 +20,7 @@ import { formatDay, startOfToday, startOfTomorrow } from "./zone.js";
  * руками и подзадачи под архивной задачей не показываются.
  */
 
-const SELECT = {
+export const TASK_ROW_SELECT = {
   id: true,
   title: true,
   priority: true,
@@ -32,25 +32,29 @@ const SELECT = {
   project: { select: { title: true } },
 } as const;
 
-export type TaskRow = Prisma.TaskGetPayload<{ select: typeof SELECT }>;
+export type TaskRow = Prisma.TaskGetPayload<{ select: typeof TASK_ROW_SELECT }>;
 
-/** Задачи по условию, видимые человеку. `open: false` — и закрытые тоже. */
+/**
+ * Задачи по условию, видимые человеку. `open: false` — и закрытые тоже. `archived` — и
+ * убранные в архив: «что закрыто за неделю» без них не досчитывалось задач, принятых
+ * кнопкой «Проверено».
+ */
 export async function findTaskRows(
   viewer: Viewer,
   where: Prisma.TaskWhereInput,
-  options: { open?: boolean } = {},
+  options: { open?: boolean; archived?: boolean } = {},
 ): Promise<TaskRow[]> {
   const rows = await prisma.task.findMany({
     where: {
       ...where,
       ...(options.open !== false && { status: { in: [...OPEN_TASK_STATUSES] } }),
-      archivedAt: null,
+      ...(!options.archived && { archivedAt: null }),
       AND: [liveTask, taskScope(viewer)],
     },
-    select: SELECT,
+    select: TASK_ROW_SELECT,
     take: 300,
   });
-  return rows.filter((row) => !row.parent?.archivedAt);
+  return options.archived ? rows : rows.filter((row) => !row.parent?.archivedAt);
 }
 
 /** От срочной к низкой: `TASK_PRIORITIES` идёт наоборот. */
@@ -98,6 +102,8 @@ export interface LineOptions {
   people?: boolean;
   /** Показывать дату закрытия: в архиве она важнее срока. */
   closed?: boolean;
+  /** Показывать статус: под заголовком «Выполнено» пометка «✅ готово» лишняя. */
+  status?: boolean;
 }
 
 function lineOf(task: TaskRow, number: number, options: LineOptions): string {
@@ -111,8 +117,10 @@ function lineOf(task: TaskRow, number: number, options: LineOptions): string {
     meta.push(`до ${formatDay(task.dueAt, env.TIMEZONE)}`);
   }
   if (task.status === "in_progress") meta.push("в работе");
-  if (task.status === "done") meta.push("✅ готово");
-  if (task.status === "cancelled") meta.push("✖️ отменена");
+  if (options.status !== false) {
+    if (task.status === "done") meta.push("✅ готово");
+    if (task.status === "cancelled") meta.push("✖️ отменена");
+  }
   if (options.closed && task.completedAt) {
     meta.push(`закрыта ${formatDay(task.completedAt, env.TIMEZONE)}`);
   }
@@ -141,7 +149,7 @@ const BUTTONS_PER_ROW = 6;
  * кнопке-номере, чтобы «Назад» из открытой задачи собрал тот же список заново, а не
  * какой-то другой.
  */
-export type ListKind = "m" | "r" | "q" | "a";
+export type ListKind = "m" | "r" | "q" | "a" | "w";
 
 export function renderTaskList(
   header: string,
@@ -248,7 +256,7 @@ export async function archiveMessage(
     prisma.task.count({ where }),
     prisma.task.findMany({
       where,
-      select: SELECT,
+      select: TASK_ROW_SELECT,
       orderBy: [{ completedAt: { sort: "desc", nulls: "last" } }, { updatedAt: "desc" }],
       take: LIST_LIMIT,
     }),

@@ -3,6 +3,7 @@ import { prisma } from "../db.js";
 import { canNotify, env } from "../env.js";
 import { sendMorningDigest } from "./digest.js";
 import { runRemindersIfDue } from "./reminders.js";
+import { runWeeklyReportIfDue } from "./weekly.js";
 import { zonedNow } from "./zone.js";
 
 /**
@@ -65,6 +66,9 @@ export function startScheduler(log: Log): () => void {
         });
         await runRemindersIfDue(log).catch((cause: unknown) => {
           log.error({ err: cause }, "напоминания о сроках не разосланы");
+        });
+        await runWeeklyReportIfDue(log).catch((cause: unknown) => {
+          log.error({ err: cause }, "итоги недели не разосланы");
         });
       }
     } finally {
