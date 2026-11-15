@@ -1,6 +1,7 @@
 import type { Lead, TaskPriority } from "@prisma/client";
 import { prisma } from "../db.js";
 import { canNotify, env } from "../env.js";
+import { SUBTASK_ORDER, TASK_RELATIONS } from "../crm/tasks/dto.js";
 import { isClosed } from "../crm/tasks/service.js";
 import {
   escapeHtml,
@@ -295,6 +296,59 @@ export function filesLine(count: number): string | null {
   return count > 0 ? `📎 Файлов: ${count}` : null;
 }
 
+/** Подзадача строкой в сообщении о задаче. */
+export interface SubtaskLine {
+  title: string;
+  status: string;
+  developers: string[];
+}
+
+/** Подзадачи задачи в том же порядке, что в окне CRM. У подзадачи своих нет. */
+export function subtasksOf(taskId: string): Promise<SubtaskLine[]> {
+  return prisma.task.findMany({
+    where: { parentId: taskId, deletedAt: null },
+    orderBy: SUBTASK_ORDER,
+    select: { title: true, status: true, developers: true },
+  });
+}
+
+/**
+ * Сколько знаков отдаём списку подзадач. Заметка с расшифровкой голосового бывает
+ * в полторы тысячи, а телеграм не примет сообщение длиннее 4096: остальное — в CRM.
+ */
+const SUBTASKS_BUDGET = 2000;
+
+const SUBTASK_MARKS: Record<string, string> = { done: "☑️", cancelled: "✖️" };
+
+/**
+ * Подзадачи списком, названия целиком: это и есть пункты поручения, и исполнитель должен
+ * видеть их, не открывая CRM. Отметки людей тут нет: будит только сама задача.
+ */
+export function subtaskLines(list: SubtaskLine[]): string[] {
+  if (list.length === 0) return [];
+  const done = list.filter((sub) => sub.status === "done").length;
+  const lines = ["", `🧩 <b>Подзадачи</b>: ${done} из ${list.length}`];
+  let used = 0;
+  for (const [index, sub] of list.entries()) {
+    const who =
+      sub.developers.length > 0 ? ` — ${escapeHtml(sub.developers.join(", "))}` : "";
+    const line = `${SUBTASK_MARKS[sub.status] ?? "▫️"} ${escapeHtml(sub.title)}${who}`;
+    if (used + line.length > SUBTASKS_BUDGET) {
+      lines.push(`…и ещё ${list.length - index} — в CRM`);
+      break;
+    }
+    used += line.length + 1;
+    lines.push(line);
+  }
+  return lines;
+}
+
+/** Хвост сообщения о задаче: сколько файлов и подзадачи. */
+export function taskTail(files: number, subtasks: SubtaskLine[]): string[] {
+  const line = filesLine(files);
+  return [...(line ? [line] : []), ...subtaskLines(subtasks)];
+}
+
 /** Действия и ссылка в карточку CRM последним рядом. */
 export function taskKeyboard(task: KeyboardTask): Keyboard {
   const rows = taskActionRows(task);
@@ -348,14 +402,11 @@ export async function notifyTask(
   const others = people.filter((name) => !accounts.get(name)?.admin);
   const note = await taskNote(task);
   const files = await countFiles(task.parent?.id ?? task.id);
+  const subtasks = task.parent ? [] : await subtasksOf(task.id);
   const button = taskKeyboard({ ...task, files });
-  // Скриншоты к задаче чаще всего и есть суть поручения: исполнитель должен видеть, что
-  // они есть, ещё до того, как откроет задачу.
-  const withFiles = (text: string) =>
-    files > 0
-      ? `${text}
-${filesLine(files)}`
-      : text;
+  // Скриншоты и пункты-подзадачи чаще всего и есть суть поручения: исполнитель должен
+  // видеть их ещё до того, как откроет задачу.
+  const withFiles = (text: string) => [text, ...taskTail(files, subtasks)].join("\n");
 
   const privateText = withFiles(
     taskMessage({
@@ -400,6 +451,38 @@ ${filesLine(files)}`
   );
 
   await trySendMessage(chatId, text, log, 3, button);
+}
+
+/**
+ * Подзадачи, заведённые вместе с задачей. Тем, кто стоит на самой задаче, хватает её
+ * сообщения: подзадачи перечислены в нём с людьми. Отдельно пишем только тем, кто есть
+ * лишь в подзадаче, — о самой задаче им ничего не пришло.
+ */
+async function notifyNewSubtasks(
+  parent: { id: string; developers: string[] },
+  log: Log,
+  options: TaskNotifyOptions,
+): Promise<void> {
+  const subtasks = await prisma.task.findMany({
+    where: { parentId: parent.id, deletedAt: null },
+    orderBy: SUBTASK_ORDER,
+    include: TASK_RELATIONS,
+  });
+  for (const sub of subtasks) {
+    if (isClosed(sub.status)) continue;
+    const people = sub.developers.filter((name) => !parent.developers.includes(name));
+    if (people.length > 0) await notifyTask(sub, people, log, options);
+  }
+}
+
+export function notifyNewSubtasksInBackground(
+  parent: { id: string; developers: string[] },
+  log: Log,
+  options: TaskNotifyOptions = {},
+): void {
+  void notifyNewSubtasks(parent, log, options).catch((cause: unknown) => {
+    log.warn({ err: cause }, "уведомление о подзадачах не отправлено");
+  });
 }
 
 /**

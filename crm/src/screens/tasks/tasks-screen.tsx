@@ -52,7 +52,7 @@ import {
 import { daysFromToday, describeDeadline, formatDate } from "@/lib/dates";
 import { cn } from "@/lib/cn";
 import { ProjectBoard } from "./project-board";
-import { saveDraftSubtasks, type DraftSubtask } from "./subtasks";
+import { draftSubtaskInput, saveDraftSubtasks, type DraftSubtask } from "./subtasks";
 import {
   byUrgency,
   CheckedButton,
@@ -379,16 +379,23 @@ export function TasksScreen() {
   }, []);
 
   /**
-   * Родитель с заметкой, потом подзадачи: если они не сохранятся, задача останется и
-   * откроется. Заметка там уже будет: окно правки загрузит её с сервера, а не из черновика.
+   * Задача с заметкой и подзадачами одним запросом: сообщение о ней уходит в телеграм уже
+   * с пунктами. Старый API подзадачи из запроса отбрасывает — тогда они заводятся по одной,
+   * как раньше, и если не сохранятся, задача останется и откроется. Заметка там уже будет:
+   * окно правки загрузит её с сервера, а не из черновика.
    */
   async function createWithSubtasks(
     values: TaskFormValues,
     subtasks: DraftSubtask[],
     note: string,
   ) {
-    const task = await createTask({ ...valuesToTaskInput(values), note });
-    const lost = await saveDraftSubtasks(task.id, subtasks, values.notifyChat);
+    const task = await createTask({
+      ...valuesToTaskInput(values),
+      note,
+      ...(subtasks.length > 0 && { subtasks: subtasks.map(draftSubtaskInput) }),
+    });
+    const missing = subtasks.slice(task.subtasks.total);
+    const lost = await saveDraftSubtasks(task.id, missing, values.notifyChat);
 
     setCreating(null);
     if (lost.length > 0) {

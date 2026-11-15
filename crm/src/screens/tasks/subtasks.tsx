@@ -2,6 +2,7 @@ import { Check, Plus, Trash2 } from "lucide-react";
 import {
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -13,6 +14,7 @@ import {
   createTask,
   deleteTask,
   updateTask,
+  type NewSubtaskInput,
   type Subtask,
   type SubtaskProgress,
   type TaskInput,
@@ -64,7 +66,7 @@ function DoneCircle({
       aria-label={`Готово: ${title}`}
       title={done ? "Вернуть в работу" : "Отметить выполненной"}
       onClick={onToggle}
-      className="group/check flex size-7 shrink-0 items-center justify-center"
+      className="group/check mt-0.5 flex size-7 shrink-0 items-center justify-center"
     >
       <span
         className={cn(
@@ -103,10 +105,20 @@ function Block({
   );
 }
 
+/** Высота поля по тексту: строк столько, сколько занимает название. */
+function fitHeight(field: HTMLTextAreaElement) {
+  field.style.height = "auto";
+  field.style.height = `${field.scrollHeight}px`;
+}
+
 /**
  * Название правится на месте. Enter только уводит из поля, а сохраняет уход: так путь один,
  * и Enter с последующим уходом не дают двух запросов. ⌘Enter идёт дальше, к форме: окно
  * закроется без `blur`, поэтому поле отпускаем и тогда.
+ *
+ * Поле многострочное и растёт по тексту: однострочное обрезало название многоточием, а на
+ * телефоне от него оставалось несколько слов. Переносов строк в названии нет: Enter
+ * сохраняет, а вставленный с переводами строк текст склеивается в одну.
  */
 function TitleField({
   title,
@@ -120,9 +132,29 @@ function TitleField({
   onCommit: (title: string) => void;
 }) {
   const [text, setText] = useState(title);
+  const field = useRef<HTMLTextAreaElement>(null);
 
   // Другой текст приходит после отката: сервер не принял новое название.
   useEffect(() => setText(title), [title]);
+
+  useLayoutEffect(() => {
+    if (field.current) fitHeight(field.current);
+  }, [text]);
+
+  // Переносы зависят от ширины: окно открывается с анимацией и меняется вместе с экраном.
+  // Следим только за шириной, иначе своя же новая высота запускала бы пересчёт по кругу.
+  useEffect(() => {
+    const element = field.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    let width = element.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (element.clientWidth === width) return;
+      width = element.clientWidth;
+      fitHeight(element);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   function commit() {
     const next = text.trim();
@@ -131,7 +163,7 @@ function TitleField({
     else setText(title);
   }
 
-  function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+  function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === "Enter") {
       if (!event.metaKey && !event.ctrlKey) event.preventDefault();
       event.currentTarget.blur();
@@ -143,21 +175,28 @@ function TitleField({
   }
 
   return (
-    <input
+    <textarea
+      ref={field}
+      rows={1}
       value={text}
       aria-label={label}
-      title={text}
       maxLength={300}
-      onChange={(event) => setText(event.target.value)}
+      onChange={(event) => setText(event.target.value.replace(/\s*[\r\n]+\s*/g, " "))}
       onBlur={commit}
       onKeyDown={onKeyDown}
       className={cn(
-        "hover:bg-muted focus:bg-field focus:ring-accent h-8 min-w-0 flex-1 truncate rounded-md bg-transparent px-1.5 text-sm font-medium transition outline-none focus:ring-2",
+        "hover:bg-muted focus:bg-field focus:ring-accent block min-h-8 min-w-0 flex-1 resize-none overflow-hidden rounded-md bg-transparent px-1.5 py-1.5 text-sm leading-5 font-medium break-words transition outline-none focus:ring-2",
         done && "text-muted-foreground line-through",
       )}
     />
   );
 }
+
+/**
+ * Строка подзадачи. Кружок, человек и корзина стоят вровень с первой строкой названия, а
+ * не посередине: длинное название переносится, и кнопки посреди абзаца терялись бы.
+ */
+const ROW = "group flex items-start gap-1.5 py-0.5";
 
 /** Значок на наведении, а где наведения нет, на телефоне, виден всегда. */
 function RemoveButton({ label, onClick }: { label: string; onClick: () => void }) {
@@ -167,7 +206,7 @@ function RemoveButton({ label, onClick }: { label: string; onClick: () => void }
       aria-label={label}
       title="Удалить"
       onClick={onClick}
-      className="text-muted-foreground hover:bg-danger-soft hover:text-danger flex size-7 shrink-0 items-center justify-center rounded-lg transition group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:hover)]:opacity-0"
+      className="text-muted-foreground hover:bg-danger-soft hover:text-danger mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg transition group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:hover)]:opacity-0"
     >
       <Trash2 size={15} strokeWidth={2.25} />
     </button>
@@ -379,7 +418,7 @@ export function SubtasksPanel({
           {list.map((item) => {
             const done = item.status === "done";
             return (
-              <li key={item.id} className="group flex min-h-9 items-center gap-1.5">
+              <li key={item.id} className={ROW}>
                 <DoneCircle
                   done={done}
                   title={item.title}
@@ -399,15 +438,17 @@ export function SubtasksPanel({
                   onCommit={(title) => save(item.id, { title }, { title: item.title })}
                 />
 
-                <DeveloperPicker
-                  compact
-                  label={`Кто делает: ${item.title}`}
-                  placeholder="Назначить"
-                  value={item.developers}
-                  onChange={(developers) =>
-                    save(item.id, { developers }, { developers: item.developers })
-                  }
-                />
+                <div className="mt-0.5 shrink-0">
+                  <DeveloperPicker
+                    compact
+                    label={`Кто делает: ${item.title}`}
+                    placeholder="Назначить"
+                    value={item.developers}
+                    onChange={(developers) =>
+                      save(item.id, { developers }, { developers: item.developers })
+                    }
+                  />
+                </div>
 
                 <RemoveButton
                   label={`Удалить: ${item.title}`}
@@ -469,7 +510,7 @@ export function SubtasksDraft({
       {items.length > 0 && (
         <ul className="mt-1.5 space-y-0.5">
           {items.map((item, index) => (
-            <li key={index} className="group flex min-h-9 items-center gap-1.5">
+            <li key={index} className={ROW}>
               <DoneCircle
                 done={item.done}
                 title={item.title}
@@ -481,13 +522,15 @@ export function SubtasksDraft({
                 done={item.done}
                 onCommit={(title) => patch(index, { title })}
               />
-              <DeveloperPicker
-                compact
-                label={`Кто делает: ${item.title}`}
-                placeholder="Назначить"
-                value={item.developers}
-                onChange={(developers) => patch(index, { developers })}
-              />
+              <div className="mt-0.5 shrink-0">
+                <DeveloperPicker
+                  compact
+                  label={`Кто делает: ${item.title}`}
+                  placeholder="Назначить"
+                  value={item.developers}
+                  onChange={(developers) => patch(index, { developers })}
+                />
+              </div>
               <RemoveButton
                 label={`Убрать: ${item.title}`}
                 onClick={() => onChange(items.filter((_, at) => at !== index))}
@@ -510,8 +553,18 @@ export function SubtasksDraft({
   );
 }
 
+/** Подзадача черновика в запросе: тем же видом и в `POST /tasks`, и по одной. */
+export function draftSubtaskInput(item: DraftSubtask): NewSubtaskInput {
+  return {
+    title: item.title,
+    developers: item.developers,
+    ...(item.done && { status: "done" as const }),
+  };
+}
+
 /**
- * Подзадачи черновика на сервере, строго по очереди, ради порядка. Возвращает то, что
+ * Подзадачи черновика на сервере, строго по очереди, ради порядка. Нужно, только когда API
+ * ещё старый и не завёл их вместе с задачей. Возвращает то, что
  * сохранить не удалось: задача уже создана, и повторять её нельзя. `notifyChat` — тот же
  * выбор, что у самой задачи: выключенный чат молчит и о её подзадачах.
  */
@@ -522,13 +575,7 @@ export async function saveDraftSubtasks(
 ): Promise<DraftSubtask[]> {
   for (const [index, item] of items.entries()) {
     try {
-      await createTask({
-        title: item.title,
-        parentId,
-        developers: item.developers,
-        notifyChat,
-        ...(item.done && { status: "done" }),
-      });
+      await createTask({ ...draftSubtaskInput(item), parentId, notifyChat });
     } catch {
       return items.slice(index);
     }

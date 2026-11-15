@@ -6,7 +6,11 @@ import { attachmentRoutes } from "./attachments.js";
 import { requireAdmin, requireTeam } from "../../auth/guard.js";
 import { prisma } from "../../db.js";
 import { afterTaskUpdate, refreshReviews } from "../../notify/after-update.js";
-import { actorName, notifyTaskInBackground } from "../../notify/notifications.js";
+import {
+  actorName,
+  notifyNewSubtasksInBackground,
+  notifyTaskInBackground,
+} from "../../notify/notifications.js";
 import { escapeHtml } from "../../notify/telegram.js";
 import { taskScope } from "../access.js";
 import { invalidInput } from "../http.js";
@@ -133,19 +137,27 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
     if (!created.ok) return reply.code(created.code).send({ error: created.error });
     const { task } = created;
 
+    const subtaskCount = input.subtasks?.length ?? 0;
+    const diff = {
+      ...(input.notifyChat === false && { notifyChat: false }),
+      ...(subtaskCount > 0 && { subtasks: subtaskCount }),
+    };
     await audit(request, {
       entity: "tasks",
       entityId: task.id,
       action: "create",
-      ...(input.notifyChat === false && { diff: { notifyChat: false } }),
+      ...(Object.keys(diff).length > 0 && { diff }),
     });
 
     // Заведённая сразу закрытой задача — запись задним числом, работы в ней нет.
     if (!isClosed(task.status)) {
-      notifyTaskInBackground(task, task.developers, request.log, {
+      const options = {
         teamChat: input.notifyChat !== false,
         skip: request.user!.memberName,
-      });
+      };
+      // Подзадачи уже в базе, и сообщение о задаче перечисляет их вместе с людьми.
+      notifyTaskInBackground(task, task.developers, request.log, options);
+      if (subtaskCount > 0) notifyNewSubtasksInBackground(task, request.log, options);
     }
 
     return reply.code(201).send({ task: toTaskDto(task) });

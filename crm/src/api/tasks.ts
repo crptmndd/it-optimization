@@ -116,11 +116,23 @@ export interface TaskInput {
   dueAt?: string | null;
 }
 
+/** Подзадача новой задачи: окно предлагает ей только «сделано» и «не сделано». */
+export interface NewSubtaskInput {
+  title: string;
+  developers?: string[];
+  status?: "todo" | "done";
+}
+
 /** Родителя можно указать только при создании: подзадачи не переезжают. */
 export interface NewTaskInput extends TaskInput {
   parentId?: string;
   /** Первая заметка, сервер заводит её вместе с задачей. У подзадачи заметок нет. */
   note?: string;
+  /**
+   * Подзадачи тем же запросом: сообщение о задаче уходит в телеграм уже с ними. Старый API
+   * поле отбрасывает, и `subtasks.total` в ответе тогда меньше присланного.
+   */
+  subtasks?: NewSubtaskInput[];
 }
 
 export interface TaskFilters {

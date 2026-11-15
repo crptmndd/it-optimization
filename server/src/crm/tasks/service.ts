@@ -111,11 +111,20 @@ export async function createTask(
   if (parentId && input.note) {
     return { ok: false, code: 400, error: "У подзадачи не бывает заметок" };
   }
+  const subtasks = input.subtasks ?? [];
+  if (parentId && subtasks.length > 0) {
+    return { ok: false, code: 400, error: "У подзадачи не бывает своих подзадач" };
+  }
 
-  // Проект подзадачи всегда родительский, присланный ни на что не влияет.
+  // Проект подзадачи всегда родительский, присланный ни на что не влияет. Люди подзадач
+  // проверяются вместе с людьми задачи: одна неизвестная фамилия — и не создаётся ничего.
+  const developers = [
+    ...(input.developers ?? []),
+    ...subtasks.flatMap((sub) => sub.developers ?? []),
+  ];
   const problem = await assertReferences(
     viewer,
-    parentId ? { developers: input.developers } : input,
+    parentId ? { developers } : { projectId: input.projectId, developers },
   );
   if (problem) return { ok: false, code: 400, error: problem };
 
@@ -161,7 +170,34 @@ export async function createTask(
       include: TASK_RELATIONS,
     });
     if (input.note) await createNote("task", task.id, viewer.id, input.note, tx);
-    return { ok: true, task };
+    if (subtasks.length === 0) return { ok: true, task };
+
+    // Порядок подзадач — порядок создания (`SUBTASK_ORDER`). Время ставим сами, с шагом в
+    // миллисекунду: в одной транзакции оно иначе совпало бы у всех, и порядок решал бы
+    // случайный id.
+    const base = Date.now();
+    await tx.task.createMany({
+      data: subtasks.map((sub, index) => {
+        const subStatus = sub.status ?? "todo";
+        return {
+          title: sub.title,
+          status: subStatus,
+          priority: "normal" as const,
+          projectId,
+          parentId: task.id,
+          developers: sub.developers ?? [],
+          createdById: viewer.id,
+          completedAt: completedAtFor(subStatus, null) ?? null,
+          createdAt: new Date(base + index + 1),
+          position: 0,
+        };
+      }),
+    });
+    const withSubtasks = await tx.task.findUniqueOrThrow({
+      where: { id: task.id },
+      include: TASK_RELATIONS,
+    });
+    return { ok: true, task: withSubtasks };
   });
 }
 

@@ -30,6 +30,8 @@ export const TASK_ROW_SELECT = {
   developers: true,
   parent: { select: { id: true, title: true, archivedAt: true } },
   project: { select: { title: true } },
+  /** «🧩 1/3» в строке: что у задачи есть пункты, видно ещё в списке. */
+  subtasks: { where: { deletedAt: null }, select: { status: true } },
 } as const;
 
 export type TaskRow = Prisma.TaskGetPayload<{ select: typeof TASK_ROW_SELECT }>;
@@ -112,6 +114,10 @@ function lineOf(task: TaskRow, number: number, options: LineOptions): string {
     meta.push(escapeHtml(task.developers.join(", ")));
   }
   if (task.parent) meta.push(`в «${escapeHtml(task.parent.title)}»`);
+  if (task.subtasks.length > 0) {
+    const done = task.subtasks.filter((sub) => sub.status === "done").length;
+    meta.push(`🧩 ${done}/${task.subtasks.length}`);
+  }
   if (task.project) meta.push(escapeHtml(task.project.title));
   if (options.due !== false && task.dueAt) {
     meta.push(`до ${formatDay(task.dueAt, env.TIMEZONE)}`);

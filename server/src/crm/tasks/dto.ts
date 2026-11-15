@@ -85,9 +85,28 @@ const taskFields = {
  *
  * `note` тоже только при создании и не в `taskFields`, поэтому в `PATCH` его нет: у
  * заведённой задачи заметки идут своим маршрутом. Пустая значит, что заметки нет.
+ *
+ * `subtasks` — подзадачи новой задачи, тем же запросом и в той же транзакции. Раньше окно
+ * заводило их по одной уже после задачи, и сообщение о ней уходило в телеграм раньше, чем
+ * они появлялись: исполнитель получал задачу без её пунктов. Старый API это поле молча
+ * отбрасывает, поэтому CRM сверяет число подзадач в ответе и досоздаёт недостающие.
  */
+export const MAX_NEW_SUBTASKS = 50;
+
+const newSubtask = z.object({
+  title: taskFields.title,
+  developers: taskFields.developers.optional(),
+  /** Окно предлагает подзадаче только «сделано» и «не сделано». */
+  status: z.enum(["todo", "done"]).optional(),
+});
+
 export const createTaskBody = z
-  .object({ ...taskFields, parentId: optionalUuid, note: optionalText(NOTE_MAX_LENGTH) })
+  .object({
+    ...taskFields,
+    parentId: optionalUuid,
+    note: optionalText(NOTE_MAX_LENGTH),
+    subtasks: z.array(newSubtask).max(MAX_NEW_SUBTASKS),
+  })
   .partial()
   .required({ title: true });
 
@@ -231,7 +250,7 @@ export const TASK_RELATIONS = {
 } as const;
 
 /** Второй ключ: при равном времени порядок строк менялся бы от запроса к запросу. */
-const SUBTASK_ORDER: Prisma.TaskOrderByWithRelationInput[] = [
+export const SUBTASK_ORDER: Prisma.TaskOrderByWithRelationInput[] = [
   { createdAt: "asc" },
   { id: "asc" },
 ];

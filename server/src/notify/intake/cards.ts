@@ -16,11 +16,11 @@ import { prisma } from "../../db.js";
 import { env } from "../../env.js";
 import {
   countFiles,
-  filesLine,
   notifyTask,
   taskActionRows,
   taskButton,
   taskMessage,
+  taskTail,
 } from "../notifications.js";
 import {
   answerCallback,
@@ -135,17 +135,8 @@ export async function renderCard(
   // В уведомлении проекта нет по шаблону владельца, а здесь он нужен: автор проверяет,
   // куда модель положила задачу.
   if (task.project) lines.push(`📁 Проект: ${escapeHtml(task.project.title)}`);
-  if (task.subtasks.length > 0) {
-    lines.push("", "Подзадачи:");
-    for (const sub of task.subtasks) {
-      const who =
-        sub.developers.length > 0 ? ` — ${escapeHtml(sub.developers.join(", "))}` : "";
-      lines.push(`${sub.status === "done" ? "☑️" : "▫️"} ${escapeHtml(sub.title)}${who}`);
-    }
-  }
   const files = await countFiles(task.parentId ?? task.id);
-  const filesText = filesLine(files);
-  if (filesText) lines.push(filesText);
+  lines.push(...taskTail(files, task.subtasks));
   if (extras.length > 0) lines.push("", ...extras);
 
   // Не «↩️»: эта стрелка теперь у «Вернуть в работу», а «Отменить» удаляет задачу.

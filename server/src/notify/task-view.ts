@@ -1,10 +1,10 @@
-import { TASK_RELATIONS } from "../crm/tasks/dto.js";
-import type { CreatedTask } from "../crm/tasks/service.js";
+import type { Prisma } from "@prisma/client";
+import { SUBTASK_ORDER, TASK_RELATIONS } from "../crm/tasks/dto.js";
 import { prisma } from "../db.js";
 import { env } from "../env.js";
 import { loadCardTask, renderCard } from "./intake/cards.js";
 import type { ListKind } from "./my-tasks.js";
-import { countFiles, filesLine, taskKeyboard, taskMessage } from "./notifications.js";
+import { countFiles, taskKeyboard, taskMessage, taskTail } from "./notifications.js";
 import { editMessage, escapeHtml, type Keyboard } from "./telegram.js";
 
 /**
@@ -17,7 +17,15 @@ import { editMessage, escapeHtml, type Keyboard } from "./telegram.js";
 export const TASK_VIEW = {
   ...TASK_RELATIONS,
   project: { select: { id: true, title: true } },
-} as const;
+  /** Подзадачи целиком: сообщение перечисляет их, а не только считает. */
+  subtasks: {
+    where: { deletedAt: null },
+    orderBy: SUBTASK_ORDER,
+    select: { title: true, status: true, developers: true },
+  },
+} satisfies Prisma.TaskInclude;
+
+export type ViewTask = Prisma.TaskGetPayload<{ include: typeof TASK_VIEW }>;
 
 async function noteOf(task: { id: string; description: string | null }) {
   const note = await prisma.note.findFirst({
@@ -34,7 +42,7 @@ async function noteOf(task: { id: string; description: string | null }) {
  * владельца, и перерисовка не должна его туда добавлять.
  */
 export async function renderTask(
-  task: CreatedTask & { project: { title: string } | null },
+  task: ViewTask,
   options: { footer?: string; project?: boolean; back?: ListKind } = {},
 ): Promise<{ text: string; keyboard: Keyboard }> {
   const lines = [
@@ -49,8 +57,7 @@ export async function renderTask(
     lines.push(`📁 Проект: ${escapeHtml(task.project.title)}`);
   }
   const files = await countFiles(task.parent?.id ?? task.id);
-  const line = filesLine(files);
-  if (line) lines.push(line);
+  lines.push(...taskTail(files, task.subtasks));
   if (options.footer) lines.push("", options.footer);
   const keyboard = taskKeyboard({ ...task, files });
   if (options.back) withBack(keyboard, options.back);
