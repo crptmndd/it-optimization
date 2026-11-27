@@ -61,15 +61,16 @@ export class ReplicateError extends Error {
 
   /**
    * Модели больше нет на Replicate: 404, 410 или 422 «This deployment is currently
-   * disabled… has been deprecated». Так в ноябре 2026 сняли Qwen3 235B, и каждое сообщение
-   * падало, пока модель не заменили руками. Такую модель `complete` пропускает и берёт
-   * следующую.
+   * disabled… has been deprecated» (или «discontinued by its provider»). Так в ноябре 2026
+   * сняли Qwen3 235B, а через две недели Kimi K2.6, DeepSeek V3 и V3.1, и каждое сообщение
+   * ставилось без разбора. Такую модель `complete` пропускает и берёт следующую.
    */
   get modelGone(): boolean {
     return (
       this.code === 404 ||
       this.code === 410 ||
-      (this.code === 422 && /deprecat|disabled|no longer available/i.test(this.message))
+      (this.code === 422 &&
+        /deprecat|disabled|discontinued|no longer available/i.test(this.message))
     );
   }
 
@@ -257,19 +258,23 @@ async function runOnce(
 }
 
 /**
- * Модель на случай, если все из `REPLICATE_LLM_MODEL` сняли. Всегда стоит последней: тогда
+ * Модели на случай, если все из `REPLICATE_LLM_MODEL` сняли. Всегда стоят последними: тогда
  * устаревшее значение в `.env` не роняет разбор, а только пишет в журнал, что его пора
- * сменить.
+ * сменить. Их две, и от разных владельцев, потому что одной оказалось мало: в ноябре 2026
+ * Replicate за две недели сняла Qwen3 235B, а затем Kimi K2.6 (её стоявшую здесь одну),
+ * DeepSeek V3 и V3.1. Qwen 3.7 Plus — основная, Llama 3 70B — запасная: она крутится на
+ * железе самой Replicate, а не у владельца модели, и «снята поставщиком» её не касается.
+ * Обе проверены на настоящем промпте разбора 27.11.2026.
  */
-export const DEFAULT_LLM_MODEL = "moonshotai/kimi-k2.6";
+export const DEFAULT_LLM_MODELS = ["qwen/qwen3-7-plus", "meta/meta-llama-3-70b-instruct"];
 
-/** Модели по порядку: из окружения через запятую, и последней — модель из кода. */
+/** Модели по порядку: из окружения через запятую, и последними — модели из кода. */
 export function llmModels(setting = env.REPLICATE_LLM_MODEL): string[] {
   const listed = setting
     .split(",")
     .map((model) => model.trim())
     .filter(Boolean);
-  return [...new Set([...listed, DEFAULT_LLM_MODEL])];
+  return [...new Set([...listed, ...DEFAULT_LLM_MODELS])];
 }
 
 /**
@@ -335,13 +340,17 @@ export async function complete(prompt: string, maxTokens: number): Promise<strin
  * Файл уходит в теле запроса (data URI). Replicate советует так передавать файлы до 1 МБ:
  * голосовое в телеграме — это около 6 минут речи.
  *
- * Сначала `openai/whisper` (три попытки с паузами), а если Replicate так и не ответила —
- * запасная сборка Whisper large-v3 на другом железе (`REPLICATE_WHISPER_FALLBACK_VERSION`,
- * `vaibhavs10/incredibly-fast-whisper`). В ноябре 2026 голосовое падало на 502 шлюза
- * Replicate дважды подряд, и человек получал «Не смог расшифровать голосовое». Подсказок
- * с именами запасная модель не принимает: имя она может написать с ошибкой, но модель
- * разбора всё равно сводит его к человеку из команды по основе слова. Отказ по ключу или
- * деньгам и истёкшее ожидание дальше не передаются: у запасной было бы то же самое.
+ * Сначала быстрая сборка Whisper large-v3 (`vaibhavs10/incredibly-fast-whisper`, версия
+ * `REPLICATE_WHISPER_FAST_VERSION`), а если она не ответила или не успела — `openai/whisper`
+ * (`REPLICATE_WHISPER_VERSION`). До 27.11.2026 порядок был обратным, и голосовые перестали
+ * расшифровываться вовсе: `openai/whisper` стал подниматься с нуля больше минуты (67 с на
+ * проверке), бот через 120 с сдавался с «не ответила вовремя», а на истёкшее ожидание
+ * запасную модель не звал. Быстрая сборка тёплая и отвечает за 3–4 с. Подсказок с именами
+ * она не принимает: имя может выйти с ошибкой, но модель разбора всё равно сводит его к
+ * человеку из команды по основе слова; на проверке «Камилю» вышло верно.
+ *
+ * К запасной ведёт и истёкшее ожидание: у неё другое железо и своя очередь. Отказ по ключу
+ * или деньгам (401–403) не ведёт: у запасной было бы то же самое.
  */
 export async function transcribe(
   audio: Buffer,
@@ -349,28 +358,47 @@ export async function transcribe(
   hint: string,
 ): Promise<string> {
   const data = `data:${mime};base64,${audio.toString("base64")}`;
-  try {
-    const output = (await runPrediction(
-      { version: env.REPLICATE_WHISPER_VERSION },
-      { audio: data, language: "ru", transcription: "plain text", initial_prompt: hint },
-      120_000,
-      3,
-    )) as { transcription?: string } | null;
-    return output?.transcription?.trim() ?? "";
-  } catch (cause) {
-    const fallback = env.REPLICATE_WHISPER_FALLBACK_VERSION;
-    const retryable =
-      cause instanceof ReplicateError && (cause.transient || cause.modelGone);
-    if (!fallback || !retryable) throw cause;
-    modelLog?.warn(
-      { reason: cause.message.slice(0, 200) },
-      "Whisper не ответил, расшифровываю запасной моделью",
-    );
-    const output = (await runPrediction(
-      { version: fallback },
-      { audio: data, task: "transcribe", language: "russian" },
-      120_000,
-    )) as { text?: string } | null;
-    return output?.text?.trim() ?? "";
+  const fast = fastWhisperVersion();
+  if (fast) {
+    try {
+      const output = (await runPrediction(
+        { version: fast },
+        { audio: data, task: "transcribe", language: "russian" },
+        45_000,
+      )) as { text?: string } | null;
+      return output?.text?.trim() ?? "";
+    } catch (cause) {
+      const retryable =
+        cause instanceof ReplicateError &&
+        (cause.transient || cause.modelGone || cause.code === 408);
+      if (!retryable) throw cause;
+      modelLog?.warn(
+        { reason: cause.message.slice(0, 200) },
+        "быстрая расшифровка не ответила, пробую openai/whisper",
+      );
+    }
   }
+  const output = (await runPrediction(
+    { version: env.REPLICATE_WHISPER_VERSION },
+    { audio: data, language: "ru", transcription: "plain text", initial_prompt: hint },
+    120_000,
+  )) as { transcription?: string } | null;
+  return output?.transcription?.trim() ?? "";
+}
+
+/** Версия Whisper large-v3 на быстром железе (`vaibhavs10/incredibly-fast-whisper`). */
+const FAST_WHISPER_VERSION =
+  "c6433aab18b7318bbae316495f1a097fc067deef7d59dc2f33e45077ae5956c7";
+
+/**
+ * Основная расшифровка. Старое имя настройки, `REPLICATE_WHISPER_FALLBACK_VERSION`,
+ * читается тоже: до 27.11.2026 эта модель была запасной. Пустое значение — сразу
+ * `openai/whisper`.
+ */
+function fastWhisperVersion(): string {
+  return (
+    env.REPLICATE_WHISPER_FAST_VERSION ??
+    env.REPLICATE_WHISPER_FALLBACK_VERSION ??
+    FAST_WHISPER_VERSION
+  );
 }

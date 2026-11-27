@@ -421,12 +421,27 @@ const NO_TASK =
   "Не вижу здесь поручения. Напишите, что сделать и кому, например: «Фиксы по кошельку Камилю до пятницы».";
 const FAILED =
   "Не получилось разобрать сообщение. Попробуйте ещё раз или поставьте задачу в CRM.";
-const NO_AI =
-  "Разбор сообщений сейчас недоступен: у Replicate закончились деньги, отозван ключ или снята модель. Задачу можно поставить в CRM.";
+/**
+ * Причина отказа своими словами, по коду ответа. Раньше карточка перечисляла все три
+ * («закончились деньги, отозван ключ или снята модель»), и в ноябре 2026 люди пошли
+ * проверять баланс, когда Replicate просто сняла модель.
+ */
+function ownerReason(cause: ReplicateError): string {
+  if (cause.modelGone) {
+    return "Replicate сняла модели разбора, нужно указать новую в REPLICATE_LLM_MODEL";
+  }
+  if (cause.code === 401) return "Replicate не принял ключ: его отозвали или он неверный";
+  if (cause.code === 402) {
+    return "у Replicate кончились деньги на счёте или достигнут лимит расходов";
+  }
+  return "у ключа Replicate нет доступа к модели";
+}
+const noAi = (cause: ReplicateError) =>
+  `Разбор сообщений сейчас недоступен: ${ownerReason(cause)}. Задачу можно поставить в CRM.`;
 const FALLBACK =
   "Модель не разобрала сообщение, поэтому задача поставлена из текста как есть: проверьте название, исполнителя и срок.";
-const NO_AI_FALLBACK =
-  "Разбор моделью недоступен (у Replicate закончились деньги, отозван ключ или снята модель), поэтому задача поставлена из текста как есть.";
+const noAiFallback = (cause: ReplicateError) =>
+  `Разбор моделью недоступен (${ownerReason(cause)}), поэтому задача поставлена из текста как есть.`;
 
 async function processBundle(bundle: Bundle, log: Log): Promise<void> {
   const messages = [...bundle.messages].sort((a, b) => a.message_id - b.message_id);
@@ -490,7 +505,7 @@ async function processBundle(bundle: Bundle, log: Log): Promise<void> {
           : "разбор сообщения сорвался, задача поставлена из текста",
       );
       plan = { intent: "task", tasks: [task] };
-      degraded = owner ? NO_AI_FALLBACK : FALLBACK;
+      degraded = owner ? noAiFallback(cause) : FALLBACK;
     }
     if (plan.intent === "question") {
       // В общем чате ответ увидели бы все, а собран он по правам спросившего.
@@ -551,7 +566,7 @@ async function processBundle(bundle: Bundle, log: Log): Promise<void> {
       { err: cause },
       owner ? "Replicate отказал в доступе" : "разбор сообщения сорвался",
     );
-    await say(owner ? NO_AI : FAILED).catch(() => {});
+    await say(owner ? noAi(cause) : FAILED).catch(() => {});
   }
 }
 
@@ -597,7 +612,7 @@ async function processReply(
       { err: cause },
       owner ? "Replicate отказал в доступе" : "разбор ответа сорвался",
     );
-    await postMessage(bundle.chatId, owner ? NO_AI : FAILED, {
+    await postMessage(bundle.chatId, owner ? noAi(cause) : FAILED, {
       replyTo: anchor.message_id,
     }).catch(() => {});
   }

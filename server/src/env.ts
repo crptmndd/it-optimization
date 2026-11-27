@@ -101,23 +101,32 @@ const schema = z.object({
     .transform((value) => value?.trim() || undefined),
   /**
    * Модели разбора: «владелец/имя» официальных моделей Replicate, можно несколько через
-   * запятую — снятую бот пропустит и возьмёт следующую. Последней всегда идёт
-   * `DEFAULT_LLM_MODEL` из `ai/replicate.ts`. Открытые модели, а не закрытые: у тех свои
-   * ограничения по странам. Qwen3 235B, стоявшую здесь до ноября 2026, Replicate сняла.
+   * запятую — снятую бот пропустит и возьмёт следующую. Последними всегда идут
+   * `DEFAULT_LLM_MODELS` из `ai/replicate.ts`. Не Claude, не GPT и не Gemini: у их владельцев
+   * свои ограничения по странам. Qwen3 235B и Kimi K2.6, стоявшие здесь в ноябре 2026,
+   * Replicate сняла.
    */
-  REPLICATE_LLM_MODEL: z.string().default("moonshotai/kimi-k2.6"),
-  /** Версия openai/whisper: модель не официальная, без версии её не вызвать. */
+  REPLICATE_LLM_MODEL: z.string().default("qwen/qwen3-7-plus"),
+  /**
+   * Версия openai/whisper — запасная расшифровка, с подсказкой имён. Модель не
+   * официальная, без версии её не вызвать.
+   */
   REPLICATE_WHISPER_VERSION: z
     .string()
     .default("8099696689d249cf8b122d833c36ac3f75505c666a395ca40ef26f68e7d3d16e"),
   /**
-   * Запасная расшифровка, если openai/whisper не ответил: версия
-   * vaibhavs10/incredibly-fast-whisper (Whisper large-v3 на другом железе). Пусто — без неё.
+   * Основная расшифровка: версия vaibhavs10/incredibly-fast-whisper (Whisper large-v3 на
+   * быстром железе). Не задано — версия из кода, пусто — сразу openai/whisper.
    */
+  REPLICATE_WHISPER_FAST_VERSION: z
+    .string()
+    .optional()
+    .transform((value) => value?.trim()),
+  /** Старое имя `REPLICATE_WHISPER_FAST_VERSION`: до 27.11.2026 эта модель была запасной. */
   REPLICATE_WHISPER_FALLBACK_VERSION: z
     .string()
-    .default("c6433aab18b7318bbae316495f1a097fc067deef7d59dc2f33e45077ae5956c7")
-    .transform((value) => value.trim()),
+    .optional()
+    .transform((value) => value?.trim()),
 
   /**
    * Ключ паролей и секретов 2FA: 32 байта в base64. Живёт только здесь: в базе и
