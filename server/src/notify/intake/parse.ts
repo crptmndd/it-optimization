@@ -667,14 +667,42 @@ export async function planTasks(context: IntakeContext, message: string): Promis
 }
 
 /**
- * Подсказка для расшифровки голоса: имена и проекты. Whisper берёт из неё написание,
- * а длиннее пары сотен слов она ему не нужна.
+ * Словарь для расшифровки голоса: слова, которые Whisper без подсказки пишет на слух. На
+ * проверке 27.11.2026 без него «деплой» выходил «диплоем», «коммит» — «кометом», CRM —
+ * «КРМ», «на проде» — «на броде», а с ним все эти слова вышли верно. Только общие слова
+ * работы студии: имена и проекты подставляются из базы.
+ */
+const SPEECH_GLOSSARY =
+  "Задачи веб-студии: деплой на прод, коммит, пуш, баг, фикс, релиз, бэкенд, фронтенд, " +
+  "лендинг, вёрстка, адаптив, Figma, CRM, API, VPS, SEO, хостинг, домен, телеграм-бот, " +
+  "мини-апп, СБП.";
+
+/**
+ * Whisper читает из подсказки не больше 223 токенов и при переполнении отрезает начало, а
+ * русское слово стоит около двух символов на токен. 400 символов — это около 200 токенов.
+ */
+const SPEECH_HINT_MAX = 400;
+
+/**
+ * Подсказка для расшифровки голоса: словарь, проекты, имена. Whisper пишет слова так, как
+ * увидел их здесь. Имена стоят последними: при переполнении отрежется начало, а без
+ * имени ошибка дороже, чем без названия проекта. Проекты берутся, пока помещаются.
  */
 export function speechHint(context: IntakeContext): string {
-  const names = context.people.map((person) => person.name).join(", ");
-  const projects = [...context.projects.values()]
-    .slice(0, 12)
-    .map((project) => project.title)
-    .join(", ");
-  return clip(`Задачи команды. ${names}. Проекты: ${projects}.`, 600);
+  const team = context.people.length
+    ? `Команда: ${context.people.map((person) => person.name).join(", ")}.`
+    : "";
+  const room =
+    SPEECH_HINT_MAX - SPEECH_GLOSSARY.length - team.length - " Проекты: . ".length;
+  const projects: string[] = [];
+  let used = 0;
+  for (const project of context.projects.values()) {
+    const title = clip(project.title, 60);
+    const cost = title.length + (projects.length ? 2 : 0);
+    if (used + cost > room) break;
+    projects.push(title);
+    used += cost;
+  }
+  const projectLine = projects.length ? `Проекты: ${projects.join(", ")}.` : "";
+  return [SPEECH_GLOSSARY, projectLine, team].filter(Boolean).join(" ");
 }

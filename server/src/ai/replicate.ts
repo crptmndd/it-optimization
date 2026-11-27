@@ -128,8 +128,11 @@ async function readPrediction(response: Response): Promise<Prediction> {
   return body;
 }
 
-/** Официальная модель по имени «владелец/имя» или любая другая по версии. */
-export type Target = { model: string } | { version: string };
+/**
+ * Официальная модель по имени «владелец/имя» или любая другая по версии. `name` у версии —
+ * только для журнала: по хэшу не понять, какая модель отвечала долго.
+ */
+export type Target = { model: string } | { version: string; name?: string };
 
 /**
  * Запуск и ожидание результата. Сначала держим запрос открытым (`Prefer: wait`): короткий
@@ -171,7 +174,11 @@ export async function runPrediction(
     const ms = Date.now() - started;
     if (ms > SLOW_MODEL_MS) {
       modelLog?.warn(
-        { model: "model" in target ? target.model : "whisper", ms, ...timing },
+        {
+          model: "model" in target ? target.model : (target.name ?? target.version),
+          ms,
+          ...timing,
+        },
         "модель отвечала долго",
       );
     }
@@ -334,23 +341,31 @@ export async function complete(prompt: string, maxTokens: number): Promise<strin
 
 /**
  * Голос в текст. Язык задан, а не определяется сам: на коротком сообщении автоопределение
- * путает русский с украинским и болгарским. `hint` — имена команды и проектов: Whisper
- * пишет их так, как увидел в подсказке, а не «Камилю» как «Камелю».
+ * путает русский с украинским и болгарским. `hint` — словарь команды, проекты и имена
+ * (`speechHint`): Whisper пишет слова так, как увидел их в подсказке.
  *
  * Файл уходит в теле запроса (data URI). Replicate советует так передавать файлы до 1 МБ:
  * голосовое в телеграме — это около 6 минут речи.
  *
- * Сначала быстрая сборка Whisper large-v3 (`vaibhavs10/incredibly-fast-whisper`, версия
- * `REPLICATE_WHISPER_FAST_VERSION`), а если она не ответила или не успела — `openai/whisper`
- * (`REPLICATE_WHISPER_VERSION`). До 27.11.2026 порядок был обратным, и голосовые перестали
- * расшифровываться вовсе: `openai/whisper` стал подниматься с нуля больше минуты (67 с на
- * проверке), бот через 120 с сдавался с «не ответила вовремя», а на истёкшее ожидание
- * запасную модель не звал. Быстрая сборка тёплая и отвечает за 3–4 с. Подсказок с именами
- * она не принимает: имя может выйти с ошибкой, но модель разбора всё равно сводит его к
- * человеку из команды по основе слова; на проверке «Камилю» вышло верно.
+ * Основная модель — WhisperX (`victor-upmeet/whisperx`, `REPLICATE_WHISPERX_VERSION`): тот
+ * же Whisper large-v3, но с поиском по пучку, а не жадным выбором слова, с отсечением
+ * тишины и, главное, с подсказкой. Её выбрали 27.11.2026 сравнением четырёх моделей на
+ * одних и тех же голосовых с шумом и телефонным звуком: без словаря жаргон выходил
+ * «диплоем», «кометом» и «КРМ» у всех, а со словарём WhisperX ошибалась реже всех, в том
+ * числе на полутораминутной записи (6 % слов против 9–12 %), и отвечала за 3–6 с.
+ * `openai/whisper` на той же записи думал 23 с и вписал фразу, которой не было, а сборка
+ * на turbo дописала в конце «Субтитры создавал DimaTorzok».
  *
- * К запасной ведёт и истёкшее ожидание: у неё другое железо и своя очередь. Отказ по ключу
- * или деньгам (401–403) не ведёт: у запасной было бы то же самое.
+ * Тёплой WhisperX бывает не всегда: на проверке она дважды просыпалась 9 и 29 с. Поэтому
+ * если за `HEDGE_MS` ответа нет, параллельно запускается быстрая сборка
+ * (`vaibhavs10/incredibly-fast-whisper`, `REPLICATE_WHISPER_FAST_VERSION`), и берётся тот
+ * ответ, что придёт первым. Подсказок быстрая не принимает, зато почти всегда тёплая и
+ * отвечает за 1–3 с. Последней остаётся `openai/whisper` (`REPLICATE_WHISPER_VERSION`):
+ * до неё доходит, только если не ответили обе.
+ *
+ * Дальше по цепочке ведут сбой у Replicate, снятая модель, истёкшее ожидание и пустой
+ * ответ WhisperX (отсечение тишины могло съесть тихую речь). Отказ по ключу или деньгам
+ * (401–403) не ведёт: у следующей модели было бы то же самое.
  */
 export async function transcribe(
   audio: Buffer,
@@ -358,32 +373,160 @@ export async function transcribe(
   hint: string,
 ): Promise<string> {
   const data = `data:${mime};base64,${audio.toString("base64")}`;
+  const precise = whisperxVersion();
+  if (!precise) return dropHallucinations(await transcribeBackup(data, hint));
+
+  const first = runWhisperX(precise, data, hint);
+  // Проигравшая гонку модель может упасть позже, когда её уже никто не ждёт.
+  first.catch(() => {});
+  const early = await settledWithin(first, HEDGE_MS);
+  if (early?.ok) return dropHallucinations(early.value);
+  if (early && !passesOn(early.error)) throw early.error;
+  modelLog?.warn(
+    early ? { reason: errorText(early.error) } : { waitedMs: HEDGE_MS },
+    early
+      ? "WhisperX не расшифровала, беру быструю сборку"
+      : "WhisperX не ответила быстро, запускаю быструю сборку параллельно",
+  );
+  const second = transcribeBackup(data, hint);
+  return dropHallucinations(await (early ? second : firstFulfilled([first, second])));
+}
+
+/** Сколько WhisperX работает одна, прежде чем ей на подмогу запускается быстрая сборка. */
+const HEDGE_MS = 12_000;
+
+/** WhisperX ничего не услышала: пробуем другую модель, а не отвечаем пустотой. */
+class NoSpeech extends Error {}
+
+async function runWhisperX(version: string, data: string, hint: string): Promise<string> {
+  const output = (await runPrediction(
+    { version, name: "whisperx" },
+    { audio_file: data, language: "ru", initial_prompt: hint, temperature: 0 },
+    60_000,
+  )) as { segments?: { text?: string }[] } | null;
+  const text = (output?.segments ?? [])
+    .map((segment) => segment.text ?? "")
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text) throw new NoSpeech("WhisperX вернула пустую расшифровку");
+  return text;
+}
+
+/** Быстрая сборка, а если и она не ответила — `openai/whisper`. */
+async function transcribeBackup(data: string, hint: string): Promise<string> {
   const fast = fastWhisperVersion();
   if (fast) {
     try {
       const output = (await runPrediction(
-        { version: fast },
+        { version: fast, name: "incredibly-fast-whisper" },
         { audio: data, task: "transcribe", language: "russian" },
         45_000,
       )) as { text?: string } | null;
       return output?.text?.trim() ?? "";
     } catch (cause) {
-      const retryable =
-        cause instanceof ReplicateError &&
-        (cause.transient || cause.modelGone || cause.code === 408);
-      if (!retryable) throw cause;
+      if (!passesOn(cause)) throw cause;
       modelLog?.warn(
-        { reason: cause.message.slice(0, 200) },
+        { reason: errorText(cause) },
         "быстрая расшифровка не ответила, пробую openai/whisper",
       );
     }
   }
   const output = (await runPrediction(
-    { version: env.REPLICATE_WHISPER_VERSION },
+    { version: env.REPLICATE_WHISPER_VERSION, name: "openai/whisper" },
     { audio: data, language: "ru", transcription: "plain text", initial_prompt: hint },
     120_000,
   )) as { transcription?: string } | null;
   return output?.transcription?.trim() ?? "";
+}
+
+/** Можно ли с этой ошибкой идти к следующей модели. */
+function passesOn(cause: unknown): boolean {
+  return (
+    cause instanceof NoSpeech ||
+    (cause instanceof ReplicateError &&
+      (cause.transient || cause.modelGone || cause.code === 408))
+  );
+}
+
+function errorText(cause: unknown): string {
+  return (cause instanceof Error ? cause.message : String(cause)).slice(0, 200);
+}
+
+type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
+
+/** Итог обещания, если оно успело за `ms`, иначе `null`, и обещание работает дальше. */
+async function settledWithin<T>(
+  promise: Promise<T>,
+  ms: number,
+): Promise<Settled<T> | null> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+  });
+  try {
+    return await Promise.race([
+      promise.then(
+        (value): Settled<T> => ({ ok: true, value }),
+        (error: unknown): Settled<T> => ({ ok: false, error }),
+      ),
+      timeout,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Первый успешный ответ. Упали все — ошибка той, что не пускает дальше (ключ, деньги), если
+ * такая есть: она говорит владельцу, что делать, а сбой соединения — нет.
+ */
+async function firstFulfilled<T>(promises: Promise<T>[]): Promise<T> {
+  try {
+    return await Promise.any(promises);
+  } catch (cause) {
+    const errors = cause instanceof AggregateError ? cause.errors : [cause];
+    throw errors.find((error) => !passesOn(error)) ?? errors[errors.length - 1];
+  }
+}
+
+/**
+ * Фразы, которые Whisper дописывает к тишине в конце записи: он учился на субтитрах, и
+ * русские субтитры часто кончаются подписью их автора. Срезаются только с конца и только
+ * целиком: в середине голосового такие слова могли прозвучать на самом деле.
+ */
+const HALLUCINATED_TAILS = [
+  /[^.!?…]*DimaTorzok[^.!?…]*[.!?…]*$/i,
+  /Субтитры\s+(?:создавал|сделал|делал|подготовил[а-я]*)[^.!?…]*[.!?…]*$/i,
+  /Редактор субтитров\s+[А-ЯЁ]\.\s*[А-ЯЁ][а-яё]+[.!?…]*$/,
+  /Корректор\s+[А-ЯЁ]\.\s*[А-ЯЁ][а-яё]+[.!?…]*$/,
+  /Продолжение следует[.!?…]*$/i,
+  /Спасибо за просмотр[.!?…]*$/i,
+  /Подписывайтесь на (?:наш )?канал[^.!?…]*[.!?…]*$/i,
+];
+
+export function dropHallucinations(text: string): string {
+  let result = text.trim();
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const tail of HALLUCINATED_TAILS) {
+      const next = result.replace(tail, "").trim();
+      if (next !== result) {
+        result = next;
+        changed = true;
+      }
+    }
+  }
+  return result;
+}
+
+/** Whisper large-v3 с подсказкой и отсечением тишины (`victor-upmeet/whisperx`). */
+const WHISPERX_VERSION =
+  "655845d6190ef70573c669245f245892cd039df4b880a1e3a65852c09252f5cc";
+
+/** Пустое значение настройки — без WhisperX, сразу быстрая сборка. */
+function whisperxVersion(): string {
+  return env.REPLICATE_WHISPERX_VERSION ?? WHISPERX_VERSION;
 }
 
 /** Версия Whisper large-v3 на быстром железе (`vaibhavs10/incredibly-fast-whisper`). */
@@ -391,9 +534,8 @@ const FAST_WHISPER_VERSION =
   "c6433aab18b7318bbae316495f1a097fc067deef7d59dc2f33e45077ae5956c7";
 
 /**
- * Основная расшифровка. Старое имя настройки, `REPLICATE_WHISPER_FALLBACK_VERSION`,
- * читается тоже: до 27.11.2026 эта модель была запасной. Пустое значение — сразу
- * `openai/whisper`.
+ * Запасная расшифровка. Старое имя настройки, `REPLICATE_WHISPER_FALLBACK_VERSION`,
+ * читается тоже. Пустое значение — сразу `openai/whisper`.
  */
 function fastWhisperVersion(): string {
   return (

@@ -108,21 +108,30 @@ const schema = z.object({
    */
   REPLICATE_LLM_MODEL: z.string().default("qwen/qwen3-7-plus"),
   /**
-   * Версия openai/whisper — запасная расшифровка, с подсказкой имён. Модель не
+   * Основная расшифровка голоса: версия victor-upmeet/whisperx (Whisper large-v3 с
+   * подсказкой словаря и отсечением тишины). Не задано — версия из кода, пусто — без неё.
+   */
+  REPLICATE_WHISPERX_VERSION: z
+    .string()
+    .optional()
+    .transform((value) => value?.trim()),
+  /**
+   * Версия openai/whisper — последняя запасная расшифровка, с подсказкой. Модель не
    * официальная, без версии её не вызвать.
    */
   REPLICATE_WHISPER_VERSION: z
     .string()
     .default("8099696689d249cf8b122d833c36ac3f75505c666a395ca40ef26f68e7d3d16e"),
   /**
-   * Основная расшифровка: версия vaibhavs10/incredibly-fast-whisper (Whisper large-v3 на
-   * быстром железе). Не задано — версия из кода, пусто — сразу openai/whisper.
+   * Запасная расшифровка, если WhisperX молчит дольше 12 с: версия
+   * vaibhavs10/incredibly-fast-whisper (Whisper large-v3 на быстром железе, без подсказок).
+   * Не задано — версия из кода, пусто — сразу openai/whisper.
    */
   REPLICATE_WHISPER_FAST_VERSION: z
     .string()
     .optional()
     .transform((value) => value?.trim()),
-  /** Старое имя `REPLICATE_WHISPER_FAST_VERSION`: до 27.11.2026 эта модель была запасной. */
+  /** Старое имя `REPLICATE_WHISPER_FAST_VERSION`, читается ради старых `.env`. */
   REPLICATE_WHISPER_FALLBACK_VERSION: z
     .string()
     .optional()
