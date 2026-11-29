@@ -123,13 +123,27 @@ services:
         aliases:
           - api.telegram.org
     healthcheck:
-      # Порт слушается, только когда SSH-соединение установлено, так что
-      # «healthy» здесь означает «туннель поднят», а не просто «процесс жив».
-      test: ["CMD", "nc", "-z", "127.0.0.1", "443"]
-      interval: 30s
-      timeout: 5s
+      # Настоящий запрос к телеграму сквозь проброс: «healthy» значит «бот достанет
+      # до телеграма», а не «порт открыт». Раньше здесь был `nc -z`, и мёртвый туннель
+      # с живым SSH показывал «healthy». Чинит такой туннель сторож в tunnel.sh, а
+      # статус нужен, чтобы `docker compose ps` говорил правду.
+      test:
+        [
+          "CMD",
+          "curl",
+          "-s",
+          "-o",
+          "/dev/null",
+          "--max-time",
+          "10",
+          "--resolve",
+          "api.telegram.org:443:127.0.0.1",
+          "https://api.telegram.org/",
+        ]
+      interval: 60s
+      timeout: 15s
       retries: 3
-      start_period: 20s
+      start_period: 30s
 
 volumes:
   db-data:

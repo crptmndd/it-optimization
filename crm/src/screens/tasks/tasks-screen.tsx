@@ -69,6 +69,7 @@ import {
   valuesToTaskInput,
   type TaskFormValues,
 } from "./task-form";
+import { saveDraftFiles } from "./attachments";
 import { TaskModal } from "./task-modal";
 import { WeekReview } from "./week-review";
 
@@ -383,11 +384,15 @@ export function TasksScreen() {
    * с пунктами. Старый API подзадачи из запроса отбрасывает — тогда они заводятся по одной,
    * как раньше, и если не сохранятся, задача останется и откроется. Заметка там уже будет:
    * окно правки загрузит её с сервера, а не из черновика.
+   *
+   * Файлы идут следом за задачей, по одному: им нужна задача, к которой их прикрепить. Не
+   * загрузился какой-то — окно откроется на созданной задаче и назовёт его.
    */
   async function createWithSubtasks(
     values: TaskFormValues,
     subtasks: DraftSubtask[],
     note: string,
+    files: File[],
   ) {
     const task = await createTask({
       ...valuesToTaskInput(values),
@@ -396,11 +401,16 @@ export function TasksScreen() {
     });
     const missing = subtasks.slice(task.subtasks.total);
     const lost = await saveDraftSubtasks(task.id, missing, values.notifyChat);
+    const unsent = await saveDraftFiles(task.id, files);
 
     setCreating(null);
-    if (lost.length > 0) {
-      const titles = lost.map((item) => `«${item.title}»`).join(", ");
-      setEditingNotice(`Задача создана, но подзадачи не сохранились: ${titles}.`);
+    const problems = [
+      lost.length > 0 &&
+        `подзадачи не сохранились: ${lost.map((item) => `«${item.title}»`).join(", ")}`,
+      unsent.length > 0 && `не загрузились файлы: ${unsent.join(", ")}`,
+    ].filter(Boolean);
+    if (problems.length > 0) {
+      setEditingNotice(`Задача создана, но ${problems.join("; ")}.`);
       setEditing(task);
     }
     latestLoad.current();

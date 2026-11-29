@@ -10,9 +10,12 @@
 # он бы не увидел.
 FROM alpine:3.20
 
-RUN apk add --no-cache openssh-client autossh
+# curl — для сторожа в tunnel.sh: он проверяет туннель настоящим запросом к телеграму.
+RUN apk add --no-cache openssh-client autossh curl ca-certificates
 
 COPY ssh_config /etc/ssh/tg_config
+COPY tunnel.sh /usr/local/bin/tunnel.sh
+RUN chmod +x /usr/local/bin/tunnel.sh
 
 # Без этого autossh сдаётся, если первое же соединение не удалось: по
 # умолчанию выход ssh в первые 30 секунд считается фатальным. Для туннеля,
@@ -25,5 +28,7 @@ ENV AUTOSSH_GATETIME=0
 # обычное TLS-соединение, мы передаём его байты дальше, а имя назначения
 # разрешает уже сервер Вадима. TLS целиком между ботом и телеграмом:
 # ни мы, ни Вадим не видим ни токена, ни содержимого.
-CMD ["autossh", "-M", "0", "-N", "-F", "/etc/ssh/tg_config", \
-     "-L", "0.0.0.0:443:api.telegram.org:443", "it-opt-proxy"]
+#
+# autossh с этим пробросом запускает tunnel.sh и держит рядом сторожа: autossh
+# замечает только вышедший ssh, а туннель умирает и с живым ssh.
+CMD ["/usr/local/bin/tunnel.sh"]

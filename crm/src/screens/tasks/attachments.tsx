@@ -1,5 +1,5 @@
 import { Check, FileText, Paperclip, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState, type DragEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { ApiError, apiUrl } from "@/api/client";
 import {
   deleteTaskAttachment,
@@ -67,6 +67,79 @@ function isEditable(target: EventTarget | null): boolean {
   );
 }
 
+/** Файлы из буфера. Некоторые браузеры кладут картинку только в `items`, а `files` пуст. */
+function clipboardFiles(data: DataTransfer | null): File[] {
+  if (!data) return [];
+  const files = [...data.files];
+  if (files.length > 0) return files;
+  return [...data.items]
+    .filter((item) => item.kind === "file")
+    .map((item) => item.getAsFile())
+    .filter((file): file is File => file !== null);
+}
+
+/**
+ * Вставка из буфера ловится во всём окне, а не только над блоком файлов: снял скриншот,
+ * открыл задачу, нажал Ctrl+V — и он здесь, даже если курсор стоит в названии.
+ *
+ * Не берётся одно: текст из Word и Excel. Они кладут в буфер вместе с текстом его же
+ * картинку, и в поле ввода это вставка текста, а не файла; выдаёт их RTF, которого нет
+ * ни у скриншота, ни у картинки, скопированной из браузера или телеграма. Раньше вместо
+ * RTF проверялся любой текст, и в поле не вставлялась картинка, к которой браузер или
+ * мессенджер приложил подпись или адрес. Теперь такой файл прикрепляется, а текст, если он
+ * есть и курсор в поле, вставляется туда как обычно.
+ */
+function usePastedFiles(enabled: boolean, onFiles: (files: File[]) => void): void {
+  const latest = useRef(onFiles);
+  useEffect(() => {
+    latest.current = onFiles;
+  });
+  useEffect(() => {
+    if (!enabled) return;
+    function onPaste(event: ClipboardEvent) {
+      const data = event.clipboardData;
+      const files = clipboardFiles(data);
+      if (files.length === 0) return;
+      const editable = isEditable(event.target);
+      if (editable && data?.types.includes("text/rtf")) return;
+      const text = data?.getData("text/plain").trim() ?? "";
+      if (!editable || !text) event.preventDefault();
+      latest.current(files.map(named));
+    }
+    document.addEventListener("paste", onPaste);
+    return () => document.removeEventListener("paste", onPaste);
+  }, [enabled]);
+}
+
+/** Перетаскивание на блок: подсветка, пока файл над ним, и сами файлы на отпускании. */
+function useDropZone(onFiles: (files: File[]) => void) {
+  const [dragging, setDragging] = useState(false);
+  return {
+    dragging,
+    props: {
+      onDragOver: (event: DragEvent<HTMLDivElement>) => {
+        event.preventDefault();
+        setDragging(true);
+      },
+      onDragLeave: () => setDragging(false),
+      onDrop: (event: DragEvent<HTMLDivElement>) => {
+        event.preventDefault();
+        setDragging(false);
+        onFiles([...event.dataTransfer.files]);
+      },
+    },
+  };
+}
+
+/** Подпись под кнопкой: на телефоне нечего перетаскивать и нечем нажать Ctrl+V. */
+function DropHint() {
+  return (
+    <span className="text-muted-foreground hidden text-[13px] md:inline">
+      или перетащите сюда, или вставьте скриншот: {PASTE_KEY}
+    </span>
+  );
+}
+
 /** Кружок выбора — того же вида, что у подзадач и строк задач. */
 function Tick({ on, className }: { on: boolean; className?: string }) {
   return (
@@ -99,7 +172,6 @@ export function AttachmentsPanel({
   const [failed, setFailed] = useState(false);
   const [uploading, setUploading] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [dragging, setDragging] = useState(false);
   /** Режим выбора: миниатюры и строки не открываются, а отмечаются для удаления. */
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
@@ -132,31 +204,14 @@ export function AttachmentsPanel({
   }
 
   /**
-   * Вставка из буфера ловится во всём окне, а не только над блоком: снял скриншот, открыл
-   * задачу, нажал Ctrl+V — и он здесь. Пока файлы не загрузились, вставку не берём: ответ
-   * загрузки лёг бы поверх только что прикреплённого.
+   * Пока список файлов не пришёл, вставку не берём: ответ загрузки лёг бы поверх только
+   * что прикреплённого.
    */
-  const addLatest = useRef(add);
-  useEffect(() => {
-    addLatest.current = add;
+  usePastedFiles(list !== null, (files) => {
+    root.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    void add(files);
   });
-  const ready = list !== null;
-  useEffect(() => {
-    if (!ready) return;
-    function onPaste(event: ClipboardEvent) {
-      const data = event.clipboardData;
-      const files = [...(data?.files ?? [])];
-      if (files.length === 0) return;
-      // Текст из Word или Excel везёт с собой ещё и свою картинку: в поле ввода это
-      // вставка текста, а не файла.
-      if (isEditable(event.target) && data?.types.includes("text/plain")) return;
-      event.preventDefault();
-      root.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-      void addLatest.current(files.map(named));
-    }
-    document.addEventListener("paste", onPaste);
-    return () => document.removeEventListener("paste", onPaste);
-  }, [ready]);
+  const drop = useDropZone((files) => void add(files));
 
   function stopSelecting() {
     setSelecting(false);
@@ -203,12 +258,6 @@ export function AttachmentsPanel({
     if (list) onCount?.(taskId, list.length);
   }, [list, taskId, onCount]);
 
-  function onDrop(event: DragEvent<HTMLDivElement>) {
-    event.preventDefault();
-    setDragging(false);
-    void add([...event.dataTransfer.files]);
-  }
-
   if (failed) {
     return <ErrorNote>Не удалось загрузить файлы</ErrorNote>;
   }
@@ -221,15 +270,10 @@ export function AttachmentsPanel({
   return (
     <div
       ref={root}
-      onDragOver={(event) => {
-        event.preventDefault();
-        setDragging(true);
-      }}
-      onDragLeave={() => setDragging(false)}
-      onDrop={onDrop}
+      {...drop.props}
       className={cn(
         "-m-2 scroll-m-4 rounded-xl p-2 transition",
-        dragging && "bg-accent-soft ring-accent ring-2",
+        drop.dragging && "bg-accent-soft ring-accent ring-2",
       )}
     >
       <div className="flex min-h-8 items-center gap-2">
@@ -425,10 +469,7 @@ export function AttachmentsPanel({
           {uploading > 0 ? (
             <span className="text-muted-foreground text-[13px]">Загружаем…</span>
           ) : (
-            // На телефоне нечего перетаскивать и нечем нажать Ctrl+V.
-            <span className="text-muted-foreground hidden text-[13px] md:inline">
-              или перетащите сюда, или вставьте скриншот: {PASTE_KEY}
-            </span>
+            <DropHint />
           )}
           <input
             ref={input}
@@ -452,4 +493,161 @@ export function AttachmentsPanel({
       )}
     </div>
   );
+}
+
+/**
+ * Файлы новой задачи. Вешать их пока не на что, поэтому они лежат в окне и уходят на сервер
+ * сразу после того, как задача создана (`saveDraftFiles`). Раньше блока здесь не было
+ * вовсе: скриншот, вставленный в окно новой задачи, молча пропадал, и прикрепить его можно
+ * было, только сохранив задачу и открыв её снова.
+ */
+export function AttachmentsDraft({
+  files,
+  onChange,
+}: {
+  files: File[];
+  onChange: (files: File[]) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const add = (more: File[]) => {
+    if (more.length > 0) onChange([...files, ...more]);
+  };
+  usePastedFiles(true, (pasted) => {
+    root.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    add(pasted);
+  });
+  const drop = useDropZone(add);
+
+  // Миниатюры из самих файлов: на сервере их ещё нет.
+  const previews = useMemo(
+    () =>
+      files.map((file) =>
+        file.type.startsWith("image/") ? URL.createObjectURL(file) : null,
+      ),
+    [files],
+  );
+  useEffect(
+    () => () => previews.forEach((url) => url && URL.revokeObjectURL(url)),
+    [previews],
+  );
+
+  const remove = (index: number) => onChange(files.filter((_, at) => at !== index));
+  const images = files.flatMap((file, index) =>
+    previews[index] ? [{ file, index, url: previews[index]! }] : [],
+  );
+  const others = files.flatMap((file, index) =>
+    previews[index] ? [] : [{ file, index }],
+  );
+
+  return (
+    <div
+      ref={root}
+      {...drop.props}
+      className={cn(
+        "-m-2 scroll-m-4 rounded-xl p-2 transition",
+        drop.dragging && "bg-accent-soft ring-accent ring-2",
+      )}
+    >
+      <div className="flex min-h-8 items-center gap-2">
+        <h3 className="text-[15px] font-bold tracking-tight">Файлы</h3>
+        {files.length > 0 && (
+          <span className="text-muted-foreground text-[13px] font-semibold tabular-nums">
+            {files.length}
+          </span>
+        )}
+      </div>
+
+      {images.length > 0 && (
+        <ul className="mt-2 flex flex-wrap gap-2">
+          {images.map(({ file, index, url }) => (
+            <li key={`${index}-${file.name}`} className="group relative">
+              <div
+                title={file.name}
+                className="border-border block size-20 overflow-hidden rounded-lg border"
+              >
+                <img src={url} alt={file.name} className="size-full object-cover" />
+              </div>
+              <button
+                type="button"
+                aria-label={`Убрать: ${file.name}`}
+                title="Убрать"
+                onClick={() => remove(index)}
+                className="bg-surface text-muted-foreground hover:text-danger absolute top-1 right-1 flex size-6 items-center justify-center rounded-md shadow transition group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:hover)]:opacity-0"
+              >
+                <Trash2 size={13} strokeWidth={2.25} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {others.length > 0 && (
+        <ul className="mt-2 space-y-0.5">
+          {others.map(({ file, index }) => (
+            <li
+              key={`${index}-${file.name}`}
+              className="group flex min-h-9 items-center gap-2"
+            >
+              <FileText size={16} className="text-muted-foreground shrink-0" />
+              <span className="min-w-0 flex-1 truncate text-sm">{file.name}</span>
+              <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
+                {sizeOf(file.size)}
+              </span>
+              <button
+                type="button"
+                aria-label={`Убрать: ${file.name}`}
+                title="Убрать"
+                onClick={() => remove(index)}
+                className="text-muted-foreground hover:bg-danger-soft hover:text-danger flex size-7 shrink-0 items-center justify-center rounded-lg transition group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:hover)]:opacity-0"
+              >
+                <Trash2 size={15} strokeWidth={2.25} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={() => input.current?.click()}
+        >
+          <Paperclip size={14} strokeWidth={2.25} />
+          Прикрепить файл
+        </Button>
+        <DropHint />
+        <input
+          ref={input}
+          type="file"
+          multiple
+          hidden
+          onChange={(event) => {
+            const picked = [...(event.target.files ?? [])];
+            event.target.value = "";
+            add(picked);
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Файлы из окна новой задачи — на только что созданную задачу, по одному. Возвращает, что
+ * не загрузилось: задача уже есть, и окно откроется на ней с этим списком, а не потеряет
+ * файлы молча.
+ */
+export async function saveDraftFiles(taskId: string, files: File[]): Promise<string[]> {
+  const failed: string[] = [];
+  for (const file of files) {
+    try {
+      await uploadTaskAttachment(taskId, file);
+    } catch (cause) {
+      failed.push(`«${file.name}» (${messageOf(cause, "не удалось загрузить")})`);
+    }
+  }
+  return failed;
 }

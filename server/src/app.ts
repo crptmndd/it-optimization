@@ -9,6 +9,7 @@ import { caseRoutes } from "./cases/routes.js";
 import { leadRoutes } from "./crm/leads/routes.js";
 import { teamRoutes } from "./crm/team.js";
 import { env, isProduction } from "./env.js";
+import { botHealth } from "./notify/bot-health.js";
 import { clientRoutes } from "./crm/clients/routes.js";
 import { credentialRoutes } from "./crm/credentials/routes.js";
 import { projectRoutes } from "./crm/projects/routes.js";
@@ -60,7 +61,9 @@ export async function buildApp(): Promise<FastifyInstance> {
     });
   });
 
-  app.get("/health", async () => ({ ok: true }));
+  // `ok` — про сам API: на нём держится healthcheck контейнера. Бот отдельно: молчащий бот
+  // не повод перезапускать CRM, но видеть его состояние снаружи нужно, без входа на сервер.
+  app.get("/health", async () => ({ ok: true, bot: botHealth() }));
 
   await app.register(authRoutes);
   await app.register(twoFactorRoutes);

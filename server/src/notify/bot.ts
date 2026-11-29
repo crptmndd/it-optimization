@@ -5,6 +5,12 @@ import { memberNameOf } from "../crm/access.js";
 import { collectToday, personalSnapshot, unassignedSnapshot } from "../crm/today.js";
 import { prisma } from "../db.js";
 import { canIntake, env } from "../env.js";
+import {
+  describePollFailure,
+  markBotStarted,
+  markPollFailed,
+  markPollOk,
+} from "./bot-health.js";
 import { buildDigest } from "./digest.js";
 import { archiveMessage, myTasksMessage } from "./my-tasks.js";
 import { weeklyReport } from "./weekly.js";
@@ -26,6 +32,7 @@ import {
   keepWarm,
   setMyCommands,
   setTelegramLog,
+  TelegramError,
   trySendMessage,
   type TgCallbackQuery,
   type TgMessage,
@@ -424,6 +431,22 @@ function kindOf(update: TelegramUpdate): string {
 /** Дольше этого обработка апдейта попадает в журнал: так видно, где бот тормозит. */
 const SLOW_UPDATE_MS = 1_500;
 
+/**
+ * Дольше этого одну обработку не ждём: очередь человека идёт дальше без неё. Апдейты одного
+ * человека в одном чате идут друг за другом, и одна зависшая обработка — запрос, который
+ * так и не ответил, — молча глушила бы ему бота до перезапуска API: ни команды, ни кнопки,
+ * ни новые задачи. Голосовое с расшифровкой и разбором в худшем случае укладывается в
+ * несколько минут, отсюда запас.
+ */
+const STUCK_UPDATE_MS = 6 * 60_000;
+
+/** Пауза после сорвавшегося опроса: растёт вдвое до потолка и сбрасывается при успехе. */
+const POLL_RETRY_MS = [5_000, 10_000, 20_000, 30_000];
+
+/** Через столько сбоя подряд — ошибка в журнал, и дальше напоминание с тем же шагом. */
+const DOWN_REPORT_MS = 2 * 60_000;
+const DOWN_REPEAT_MS = 15 * 60_000;
+
 export function startBot(log: Log): () => Promise<void> {
   const controller = new AbortController();
   let offset = 0;
@@ -445,9 +468,22 @@ export function startBot(log: Log): () => Promise<void> {
     const key = senderOf(update);
     const run = async () => {
       const started = Date.now();
-      await handleUpdate(update, log).catch((cause: unknown) => {
+      const handled = handleUpdate(update, log).catch((cause: unknown) => {
         log.error({ err: cause }, "ошибка обработки сообщения бота");
       });
+      let timer: NodeJS.Timeout | undefined;
+      const stuck = new Promise<"stuck">((resolve) => {
+        timer = setTimeout(() => resolve("stuck"), STUCK_UPDATE_MS);
+      });
+      const outcome = await Promise.race([handled, stuck]);
+      clearTimeout(timer);
+      if (outcome === "stuck") {
+        log.error(
+          { kind: kindOf(update), minutes: STUCK_UPDATE_MS / 60_000 },
+          "обработка апдейта зависла — очередь человека отпущена, чтобы бот ему отвечал",
+        );
+        return;
+      }
       const took = Date.now() - started;
       if (took > SLOW_UPDATE_MS) {
         log.warn({ kind: kindOf(update), ms: took }, "бот долго обрабатывал апдейт");
@@ -458,6 +494,45 @@ export function startBot(log: Log): () => Promise<void> {
     void next.then(() => {
       if (queues.get(key) === next) queues.delete(key);
     });
+  }
+
+  let failures = 0;
+  let reportedAt = 0;
+
+  /**
+   * Сбой опроса. Первый — предупреждение с исключением целиком, следующие молча: строка
+   * каждые 5 секунд за часы сбоя вытесняла из журнала запись о причине. Через
+   * `DOWN_REPORT_MS` — ошибка с причиной простыми словами, и дальше раз в `DOWN_REPEAT_MS`.
+   */
+  async function pollFailed(cause: unknown): Promise<void> {
+    const problem = describePollFailure(cause);
+    const downFor = markPollFailed(problem);
+    failures += 1;
+    if (failures === 1) {
+      log.warn({ err: cause, problem }, "опрос телеграма сорвался");
+    }
+    if (downFor >= DOWN_REPORT_MS && Date.now() - reportedAt >= DOWN_REPEAT_MS) {
+      reportedAt = Date.now();
+      log.error(
+        { problem, minutes: Math.round(downFor / 60_000), attempts: failures },
+        "бот не достаёт до телеграма и не получает сообщений",
+      );
+    }
+    // Вебхук на этом боте не нужен никогда: включил его кто-то вручную, и опрос из-за него
+    // получает 409. Снимаем — и бот снова слышит сообщения.
+    if (
+      cause instanceof TelegramError &&
+      cause.code === 409 &&
+      /webhook/i.test(cause.message)
+    ) {
+      await callBotApi("deleteWebhook", { drop_pending_updates: false }).then(
+        () => log.warn({}, "у бота был включён вебхук — снят, опрос продолжается"),
+        (error: unknown) => log.error({ err: error }, "вебхук бота не снялся"),
+      );
+      return;
+    }
+    const pause = POLL_RETRY_MS[Math.min(failures - 1, POLL_RETRY_MS.length - 1)]!;
+    await new Promise((resolve) => setTimeout(resolve, pause));
   }
 
   async function poll(): Promise<void> {
@@ -485,18 +560,28 @@ export function startBot(log: Log): () => Promise<void> {
           45_000,
         );
 
+        const downFor = markPollOk();
+        if (failures > 0) {
+          log.info(
+            { minutes: Math.round((downFor ?? 0) / 60_000), attempts: failures },
+            "связь с телеграмом восстановилась",
+          );
+          failures = 0;
+          reportedAt = 0;
+        }
+
         for (const update of updates) {
           offset = update.update_id + 1;
           dispatch(update);
         }
       } catch (cause) {
         if (controller.signal.aborted) return;
-        log.warn({ err: cause }, "опрос телеграма сорвался, повтор через 5 секунд");
-        await new Promise((resolve) => setTimeout(resolve, 5000));
+        await pollFailed(cause);
       }
     }
   }
 
+  markBotStarted();
   void poll();
   log.info(
     { digestAt: env.DIGEST_TIME, timeZone: env.TIMEZONE },

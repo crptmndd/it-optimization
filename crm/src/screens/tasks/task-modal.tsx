@@ -22,7 +22,7 @@ import {
   type DraftSubtask,
   type SubtasksHandle,
 } from "./subtasks";
-import { AttachmentsPanel } from "./attachments";
+import { AttachmentsDraft, AttachmentsPanel } from "./attachments";
 import { TaskFields, type TaskFormValues } from "./task-form";
 
 /** Окно задачи: и новой, и заведённой. У новой заметка и подзадачи пока только черновики. */
@@ -53,11 +53,12 @@ export function TaskModal({
   /** Ошибка, с которой окно открывается: задача создалась, а подзадачи нет. */
   notice?: string | null;
   onClose: () => void;
-  /** `subtasks` и `note` — черновики новой задачи, у сохранённой всегда пусты. */
+  /** `subtasks`, `note` и `files` — черновики новой задачи, у сохранённой всегда пусты. */
   onSubmit: (
     values: TaskFormValues,
     subtasks: DraftSubtask[],
     note: string,
+    files: File[],
   ) => Promise<void>;
   onDelete?: () => Promise<void>;
   /** Ручной архив, только у админа: одно из двух, в зависимости от того, где задача. */
@@ -72,6 +73,7 @@ export function TaskModal({
   const [draft, setDraft] = useState<DraftSubtask[]>([]);
   const [draftText, setDraftText] = useState("");
   const [noteDraft, setNoteDraft] = useState("");
+  const [draftFiles, setDraftFiles] = useState<File[]>([]);
   const panel = useRef<SubtasksHandle>(null);
   const notes = useRef<NotesHandle>(null);
 
@@ -117,7 +119,7 @@ export function TaskModal({
       const items = typed
         ? [...draft, { title: typed, done: false, developers: [] }]
         : draft;
-      await onSubmit(values, items, noteDraft.trim());
+      await onSubmit(values, items, noteDraft.trim(), draftFiles);
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : "Не удалось сохранить");
       setSaving(false);
@@ -194,11 +196,13 @@ export function TaskModal({
           )}
         </div>
 
-        {taskId && attachments && (
-          <div className="mt-5">
+        <div className="mt-5">
+          {taskId && attachments ? (
             <AttachmentsPanel taskId={taskId} load={attachments} onCount={onFiles} />
-          </div>
-        )}
+          ) : (
+            <AttachmentsDraft files={draftFiles} onChange={setDraftFiles} />
+          )}
+        </div>
 
         <div className="mt-5">
           {taskId ? (
