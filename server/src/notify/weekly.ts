@@ -4,7 +4,13 @@ import { liveTask, memberNameOf, taskScope, type Viewer } from "../crm/access.js
 import { OPEN_TASK_STATUSES } from "../crm/tasks/dto.js";
 import { prisma } from "../db.js";
 import { env } from "../env.js";
-import { byUrgency, renderTaskList, TASK_ROW_SELECT, type TaskRow } from "./my-tasks.js";
+import {
+  byUrgency,
+  renderTaskList,
+  TASK_ROW_SELECT,
+  withNotes,
+  type TaskRow,
+} from "./my-tasks.js";
 import { isPrivateChat } from "./notifications.js";
 import { escapeHtml, trySendMessage, type Keyboard } from "./telegram.js";
 import { startOfToday, zonedNow } from "./zone.js";
@@ -147,12 +153,12 @@ export async function weeklyReport(
     [
       {
         title: `✅ Выполнено: ${done.length}`,
-        tasks: done,
+        tasks: await withNotes(done),
         options: { people: true, due: false, closed: true, status: false },
       },
       {
         title: `⏳ Не выполнено: ${open.length}`,
-        tasks: open.sort(byUrgency),
+        tasks: (await withNotes(open)).sort(byUrgency),
         options: { people: true },
       },
     ],

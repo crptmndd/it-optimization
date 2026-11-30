@@ -37,6 +37,10 @@ export function ProjectBilling({
   const [currency, setCurrency] = useState<Currency>(project.currency);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Сумма не обязательна: её можно не вести, и пустое поле не должно занимать карточку.
+  const [open, setOpen] = useState(
+    project.monthlyAmountMinor !== null || Boolean(reveal),
+  );
 
   const dirty =
     parseAmount(amount) !== project.monthlyAmountMinor || currency !== project.currency;
@@ -72,6 +76,18 @@ export function ProjectBilling({
   useEffect(() => {
     if (reveal) root.current?.scrollIntoView({ block: "start" });
   }, [reveal]);
+
+  if (!open) {
+    return (
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="text-muted-foreground hover:text-foreground text-[13px] font-semibold underline underline-offset-2 transition"
+      >
+        Указать сумму в месяц (не обязательно)
+      </button>
+    );
+  }
 
   return (
     <div ref={root} className="scroll-mt-4">

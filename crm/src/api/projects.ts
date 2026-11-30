@@ -57,6 +57,8 @@ export interface Project {
   workType: string | null;
   contractNumber: string | null;
   contractDate: string | null;
+  /** Когда подписан договор. Нестрого: на старом API поля нет. */
+  contractSignedAt?: string | null;
 
   billingMonthly: boolean;
   /** Минорные единицы: копейки или центы. */
@@ -94,6 +96,7 @@ export interface ProjectInput {
   workType?: string | null;
   contractNumber?: string | null;
   contractDate?: string | null;
+  contractSignedAt?: string | null;
   billingMonthly?: boolean;
   monthlyAmountMinor?: number | null;
   currency?: Currency;
@@ -106,9 +109,9 @@ export interface ProjectInput {
  */
 export const WORK_TYPES = [
   { value: "contract", label: "Договорной" },
+  { value: "support", label: "Техническое сопровождение" },
+  { value: "internal", label: "Наш проект" },
   { value: "oneoff", label: "Разовая работа" },
-  { value: "support", label: "Сопровождение" },
-  { value: "internal", label: "Свой проект" },
 ] as const;
 
 const WORK_TYPE_LABELS = new Map<string, string>(
@@ -147,6 +150,56 @@ export interface InvoiceInput {
   issuedAt?: string | null;
   paidAt?: string | null;
   note?: string | null;
+}
+
+/** Месяц помесячного проекта: оплачен ли он и выставлен ли акт. Сумм нет намеренно. */
+export interface ProjectMonth {
+  /** ГГГГ-ММ. */
+  period: string;
+  paidAt: string | null;
+  actIssuedAt: string | null;
+  /** Записей за месяц ещё нет, хотя счёт за него положен. */
+  missing: boolean;
+}
+
+export async function listMonths(projectId: string): Promise<ProjectMonth[]> {
+  const { months } = await api.get<{ months: ProjectMonth[] }>(
+    `/projects/${projectId}/months`,
+  );
+  return months;
+}
+
+export async function addMonth(
+  projectId: string,
+  period: string,
+): Promise<ProjectMonth[]> {
+  const { months } = await api.post<{ months: ProjectMonth[] }>(
+    `/projects/${projectId}/months`,
+    { period },
+  );
+  return months;
+}
+
+export async function markMonth(
+  projectId: string,
+  period: string,
+  marks: { paid?: boolean; actIssued?: boolean },
+): Promise<ProjectMonth[]> {
+  const { months } = await api.patch<{ months: ProjectMonth[] }>(
+    `/projects/${projectId}/months/${period}`,
+    marks,
+  );
+  return months;
+}
+
+export async function removeMonth(
+  projectId: string,
+  period: string,
+): Promise<ProjectMonth[]> {
+  const { months } = await api.delete<{ months: ProjectMonth[] }>(
+    `/projects/${projectId}/months/${period}`,
+  );
+  return months;
 }
 
 /** Этап договора. Порядок оплаты проверяет сервер, здесь только его ответ. */
@@ -221,6 +274,8 @@ export interface Bill {
   currency: Currency;
   issuedAt: string | null;
   paidAt: string | null;
+  /** Акт за тот же месяц. У этапа договора его нет, на старом API нет и поля. */
+  act?: { id: string; issuedAt: string | null } | null;
   note: string | null;
   createdAt: string;
   project: {

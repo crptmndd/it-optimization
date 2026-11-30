@@ -11,6 +11,7 @@ import {
   type Project,
 } from "@/api/projects";
 import { getToday } from "@/api/today";
+import { MarkButton } from "@/components/mark-button";
 import {
   Badge,
   Button,
@@ -134,6 +135,23 @@ export function InvoicesScreen() {
     }
   }
 
+  /** Акт — документ рядом с деньгами: отметка сохраняется сама, оплату не меняет. */
+  async function toggleAct(bill: Bill) {
+    if (!bill.act) return;
+    setError(null);
+    setPending(bill.id);
+    try {
+      await updateInvoice(bill.project.id, bill.act.id, {
+        issuedAt: bill.act.issuedAt ? null : new Date().toISOString(),
+      });
+      load();
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : "Не удалось сохранить");
+    } finally {
+      setPending(null);
+    }
+  }
+
   // Ожидаемое за невыставленные месяцы — по каждой валюте отдельно: сложить
   // рубли с долларами нечем, курса у CRM нет.
   const expected = sumByCurrency(
@@ -251,6 +269,7 @@ export function InvoicesScreen() {
                   showStatus={scope !== "due"}
                   pending={pending === bill.id}
                   onToggle={() => void togglePaid(bill)}
+                  onToggleAct={() => void toggleAct(bill)}
                 />
               ))}
             </List>
@@ -272,12 +291,14 @@ function BillRow({
   showStatus,
   pending,
   onToggle,
+  onToggleAct,
 }: {
   bill: Bill;
   /** В срезе «К оплате» все строки не оплачены, и такая плашка ничего не сообщает. */
   showStatus: boolean;
   pending: boolean;
   onToggle: () => void;
+  onToggleAct: () => void;
 }) {
   const stage = bill.stage;
   const allowed = !stage || (bill.paidAt ? stage.unpayable : stage.payable);
@@ -314,14 +335,33 @@ function BillRow({
 
       <span className="min-w-0 max-xl:col-start-1 max-xl:row-start-2">
         <span className="block truncate text-[13px] font-semibold">{subject(bill)}</span>
-        <span className={cn(SECONDARY, "max-xl:whitespace-normal")}>{issued(bill)}</span>
+        {bill.act ? (
+          /* Помесячный: вместо даты, которую поставила система, — выставлен ли акт. */
+          <MarkButton
+            on={bill.act.issuedAt !== null}
+            label={bill.act.issuedAt ? "акт выставлен" : "акт не выставлен"}
+            title={
+              bill.act.issuedAt ? `отмечено ${formatDate(bill.act.issuedAt)}` : undefined
+            }
+            disabled={pending}
+            onToggle={onToggleAct}
+            className="relative mt-1 -ml-2 h-7"
+          />
+        ) : (
+          <span className={cn(SECONDARY, "max-xl:whitespace-normal")}>
+            {issued(bill)}
+          </span>
+        )}
       </span>
 
       <span className="flex flex-col items-end gap-1 max-xl:col-start-2 max-xl:row-start-1 max-xl:self-start">
         {bill.amountMinor === null ? (
-          <span className="text-muted-foreground text-[13px] font-medium whitespace-nowrap">
-            сумма не указана
-          </span>
+          // Сумма за месяц не обязательна, и её отсутствие не повод для подписи.
+          !bill.act && (
+            <span className="text-muted-foreground text-[13px] font-medium whitespace-nowrap">
+              сумма не указана
+            </span>
+          )
         ) : (
           <span className={AMOUNT}>{money(bill.amountMinor, bill.currency)}</span>
         )}

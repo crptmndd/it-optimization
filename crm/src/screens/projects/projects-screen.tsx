@@ -45,6 +45,7 @@ import {
   Modal,
   PageHeader,
   SearchField,
+  SectionTitle,
   Segmented,
   Select,
 } from "@/components/ui";
@@ -59,7 +60,9 @@ import {
   type ProjectFormValues,
 } from "./project-form";
 import { ProjectBilling, type PaymentBlock } from "./project-billing";
+import { ProjectContract } from "./project-contract";
 import { ProjectInvoices } from "./project-invoices";
+import { ProjectMonths } from "./project-months";
 import { ProjectStages } from "./project-stages";
 import { ProjectView } from "./project-view";
 import { hasMoney, PAYMENT_TEXT_CLASS, paymentSummary } from "./payment-summary";
@@ -73,6 +76,44 @@ const TABS = [
 ] as const satisfies readonly { key: string; label: string; filters: ProjectFilters }[];
 
 type TabKey = (typeof TABS)[number]["key"];
+
+/**
+ * Разделение проектов по тому, что это за работа. Разовые и проекты без вида — «прочие»:
+ * их держат отдельно, а не прячут, иначе старый проект без вида пропал бы из списка.
+ */
+const KINDS = [
+  { key: "contract", label: "Договорные" },
+  { key: "support", label: "Техническое сопровождение" },
+  { key: "internal", label: "Наши проекты" },
+  { key: "other", label: "Прочие" },
+] as const;
+
+type KindKey = (typeof KINDS)[number]["key"];
+type KindFilter = KindKey | "all";
+
+/** На карточке доски место узкое: полное название вида обрезалось бы на полуслове. */
+const KIND_SHORT: Record<string, string> = {
+  contract: "Договорной",
+  support: "Сопровождение",
+  internal: "Наш проект",
+  oneoff: "Разовая работа",
+};
+
+function kindOf(project: Pick<Project, "workType">): KindKey {
+  const key = project.workType;
+  return key === "contract" || key === "support" || key === "internal" ? key : "other";
+}
+
+/** Договор, за которым ещё следят: закрытый и архивный уже никого не ждут. */
+function unsignedContract(project: Project): boolean {
+  return (
+    project.workType === "contract" &&
+    "contractSignedAt" in project &&
+    !project.contractSignedAt &&
+    !project.archivedAt &&
+    !isClosed(project)
+  );
+}
 
 /** Срез по клиенту: значения, кроме идентификаторов клиентов. */
 const ALL_CLIENTS = "all";
@@ -153,7 +194,14 @@ function splitPaymentLabel(label: string): { state: string; detail: string | nul
  * деньги, и заметить его больше негде. Вид работы — только там, где подпись оплаты
  * о нём не говорит.
  */
-function PaymentState({ project }: { project: Project }) {
+function PaymentState({
+  project,
+  showKind,
+}: {
+  project: Project;
+  /** Подписать вид работы, если об оплате сказать нечего. */
+  showKind: boolean;
+}) {
   const payment = paymentSummary(project);
 
   if (project.unbilledPeriod) {
@@ -187,7 +235,7 @@ function PaymentState({ project }: { project: Project }) {
     );
   }
 
-  return project.workType ? (
+  return showKind && project.workType ? (
     <span className="text-muted-foreground text-xs font-medium">
       {workTypeLabel(project.workType)}
     </span>
@@ -201,10 +249,13 @@ function PaymentState({ project }: { project: Project }) {
 function ProjectCard({
   project,
   showMoney,
+  showKind,
   onOpen,
 }: {
   project: Project;
   showMoney: boolean;
+  /** Подпись вида работы: нужна, когда на доске проекты разных видов вперемешку. */
+  showKind: boolean;
   onOpen: () => void;
 }) {
   const closed = isClosed(project);
@@ -227,6 +278,9 @@ function ProjectCard({
           )}
         >
           {project.client?.name ?? "без клиента"}
+          {showKind &&
+            project.workType &&
+            ` · ${KIND_SHORT[project.workType] ?? workTypeLabel(project.workType)}`}
         </span>
         <TaskCount project={project} />
       </span>
@@ -244,7 +298,12 @@ function ProjectCard({
 
       {showMoney && (
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1 empty:hidden">
-          <PaymentState project={project} />
+          <PaymentState project={project} showKind={false} />
+          {unsignedContract(project) && (
+            <Badge tone="warning" className={WRAPPING_BADGE}>
+              договор не подписан
+            </Badge>
+          )}
         </span>
       )}
 
@@ -279,6 +338,7 @@ export function ProjectsScreen() {
   );
   const [tab, setTab] = useState<TabKey>("all");
   const [clientFilter, setClientFilter] = useState(ALL_CLIENTS);
+  const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [projects, setProjects] = useState<Project[] | null>(null);
@@ -329,6 +389,18 @@ export function ProjectsScreen() {
   }, [tab, shownView, clientFilter, debouncedSearch]);
 
   useEffect(load, [load]);
+
+  // Виды считаются по загруженному срезу: сервер уже отдал его целиком, отдельный запрос
+  // на каждый вид незачем. Сотруднику вид работы сервер не отдаёт, делить ему нечего.
+  const kindCounts = new Map<KindKey, number>();
+  for (const project of projects ?? []) {
+    const kind = kindOf(project);
+    kindCounts.set(kind, (kindCounts.get(kind) ?? 0) + 1);
+  }
+  const visible =
+    kindFilter === "all"
+      ? projects
+      : (projects?.filter((project) => kindOf(project) === kindFilter) ?? null);
 
   /** Запись ждёт сервер, и за это время срез могли переключить: см. экран задач. */
   const latestLoad = useRef(load);
@@ -428,6 +500,28 @@ export function ProjectsScreen() {
               options={TABS.map((item) => ({ value: item.key, label: item.label }))}
             />
             {admin && (
+              <Segmented
+                value={kindFilter}
+                onChange={(value) => setKindFilter(value as KindFilter)}
+                ariaLabel="Какие работы показать"
+                options={[
+                  { value: "all", label: "Все виды" },
+                  // «Прочие» появляются, только если такие есть: пустая кнопка читается
+                  // как сломанная.
+                  ...KINDS.filter(
+                    (kind) =>
+                      kind.key !== "other" ||
+                      (kindCounts.get("other") ?? 0) > 0 ||
+                      kindFilter === "other",
+                  ).map((kind) => ({
+                    value: kind.key,
+                    label: kind.label,
+                    count: kindCounts.get(kind.key) ?? 0,
+                  })),
+                ]}
+              />
+            )}
+            {admin && (
               <Select
                 value={clientFilter}
                 onChange={setClientFilter}
@@ -466,10 +560,14 @@ export function ProjectsScreen() {
       )}
 
       <div className="mt-5">
-        {projects === null ? (
+        {projects === null || visible === null ? (
           <LoadingRows />
-        ) : projects.length === 0 ? (
-          <EmptyState {...emptyState(tab, clientFilter, debouncedSearch, admin)} />
+        ) : visible.length === 0 ? (
+          <EmptyState
+            {...(projects.length > 0
+              ? { title: "Ничего не нашлось", note: "В этом виде работ пока пусто." }
+              : emptyState(tab, clientFilter, debouncedSearch, admin))}
+          />
         ) : shownView === "board" && !columns ? (
           <LoadingRows />
         ) : shownView === "board" ? (
@@ -494,7 +592,7 @@ export function ProjectsScreen() {
                 key: column.id,
                 label: column.title,
                 tone: COLUMN_TONE[column.kind],
-                items: projects.filter(
+                items: visible.filter(
                   (project) => columnOf(columns ?? [], project)?.id === column.id,
                 ),
               })) satisfies BoardColumn<Project>[]
@@ -515,21 +613,24 @@ export function ProjectsScreen() {
               <ProjectCard
                 project={project}
                 showMoney={manages(project)}
+                showKind={kindFilter === "all"}
                 onOpen={() => setEditing(project)}
               />
             )}
           />
         ) : (
-          <List>
-            {projects.map((project) => (
+          <ProjectList
+            projects={visible}
+            grouped={admin && kindFilter === "all"}
+            renderRow={(project) => (
               <ProjectRow
                 key={project.id}
                 project={project}
                 showMoney={manages(project)}
                 onOpen={() => setEditing(project)}
               />
-            ))}
-          </List>
+            )}
+          />
         )}
       </div>
 
@@ -551,9 +652,10 @@ export function ProjectsScreen() {
             setCreating(false);
             setPrefill(null);
             // Сумма задаётся в карточке, поэтому туда и ведём.
+            // Помесячному показываем месяцы, а сумма договора — в карточке этапов.
             if (project.payment.mode !== "none") {
               setEditing(project);
-              setRevealFor(project.id);
+              setRevealFor(project.payment.mode === "stages" ? project.id : null);
             }
             latestLoad.current();
           }}
@@ -610,6 +712,39 @@ export function ProjectsScreen() {
         />
       )}
     </section>
+  );
+}
+
+/**
+ * Список проектов. Без фильтра по виду он разбит на группы: договорные, сопровождение,
+ * наши, прочие. Группа с одним видом без заголовка — делить нечего.
+ */
+function ProjectList({
+  projects,
+  grouped,
+  renderRow,
+}: {
+  projects: Project[];
+  grouped: boolean;
+  renderRow: (project: Project) => ReactNode;
+}) {
+  const groups = KINDS.map((kind) => ({
+    ...kind,
+    items: projects.filter((project) => kindOf(project) === kind.key),
+  })).filter((group) => group.items.length > 0);
+
+  if (!grouped || groups.length < 2) {
+    return <List>{projects.map(renderRow)}</List>;
+  }
+  return (
+    <div className="space-y-6">
+      {groups.map((group) => (
+        <section key={group.key}>
+          <SectionTitle title={group.label} count={group.items.length} />
+          <List>{group.items.map(renderRow)}</List>
+        </section>
+      ))}
+    </div>
   );
 }
 
@@ -699,7 +834,11 @@ function ProjectRow({
 
           {showMoney && (
             <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 empty:hidden xl:col-start-5 xl:row-start-1 xl:flex-col xl:items-end xl:justify-self-end">
-              <PaymentState project={project} />
+              {/* Договорные, сопровождение и наши названы заголовком группы. */}
+              <PaymentState project={project} showKind={kindOf(project) === "other"} />
+              {unsignedContract(project) && (
+                <Badge tone="warning">договор не подписан</Badge>
+              )}
             </span>
           )}
         </span>
@@ -807,6 +946,9 @@ function ProjectModal({
 
         {project && (
           <>
+            {"contractSignedAt" in project && project.workType === "contract" && (
+              <ProjectContract project={project} onChanged={() => onChanged?.()} />
+            )}
             {project.payment.mode === "monthly" && (
               <div className="mt-4">
                 <ProjectBilling
@@ -824,15 +966,25 @@ function ProjectModal({
               onChanged={() => onChanged?.()}
             />
             <div className="mt-5">
-              {/* key: сохранённая сумма могла дойти до записей текущего месяца, а
-                  валюта и режим читаются только при монтировании. */}
-              <ProjectInvoices
-                key={project.updatedAt}
-                projectId={project.id}
-                defaultCurrency={project.currency}
-                mode={project.payment.mode}
-                onChanged={onChanged}
-              />
+              {/* Помесячный проект ведётся месяцами. На старом API месяцев нет, и там
+                  остаётся прежний список записей. */}
+              {project.payment.mode === "monthly" && "contractSignedAt" in project ? (
+                <ProjectMonths
+                  key={`${project.status}:${project.archivedAt ?? ""}`}
+                  project={project}
+                  onChanged={() => onChanged?.()}
+                />
+              ) : (
+                /* key: сохранённая сумма могла дойти до записей текущего месяца, а
+                   валюта и режим читаются только при монтировании. */
+                <ProjectInvoices
+                  key={project.updatedAt}
+                  projectId={project.id}
+                  defaultCurrency={project.currency}
+                  mode={project.payment.mode}
+                  onChanged={onChanged}
+                />
+              )}
             </div>
             <div className="mt-6">
               <NotesPanel

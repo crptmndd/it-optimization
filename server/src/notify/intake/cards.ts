@@ -16,6 +16,8 @@ import { prisma } from "../../db.js";
 import { env } from "../../env.js";
 import {
   countFiles,
+  notesBehindButton,
+  notesOf,
   notifyTask,
   taskActionRows,
   taskButton,
@@ -100,16 +102,6 @@ export function cardTaskId(
   return null;
 }
 
-/** Последняя заметка, как в уведомлении: при постановке из сообщения она единственная. */
-async function noteOf(task: CardTask): Promise<string | null> {
-  const note = await prisma.note.findFirst({
-    where: { entity: "task", entityId: task.id },
-    orderBy: { createdAt: "desc" },
-    select: { body: true },
-  });
-  return note?.body ?? task.description;
-}
-
 export async function renderCard(
   task: CardTask,
   view: CardView,
@@ -122,12 +114,13 @@ export async function renderCard(
     };
   }
 
+  const notes = await notesOf(task);
   const lines = [
     task.parent ? "✅ Добавил подзадачу" : "✅ Поставил задачу",
     "",
     taskMessage({
       task,
-      note: await noteOf(task),
+      notes,
       people: task.developers.map(escapeHtml),
       timeZone: env.TIMEZONE,
     }),
@@ -168,7 +161,11 @@ export async function renderCard(
   // Сверху — те же действия, что под уведомлением: карточку видит автор, и задачу,
   // поставленную себе, закрывают отсюда же. Ниже свои кнопки карточки, ссылка в CRM — внизу.
   const keyboard: Keyboard = [
-    ...taskActionRows({ ...task, files }),
+    ...taskActionRows({
+      ...task,
+      files,
+      notes: notesBehindButton(notes, env.TIMEZONE),
+    }),
     [{ text: "👤 Исполнители", callback_data: `p:${task.id}` }, cancel],
   ];
   // У подзадачи своей карточки в CRM нет, открывается родитель.

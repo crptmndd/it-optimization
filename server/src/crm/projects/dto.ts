@@ -42,6 +42,8 @@ const projectFields = {
   workType: optionalText(60),
   contractNumber: optionalText(60),
   contractDate: optionalDate,
+  /** Договор подписан: отметка в карточке, как оплата этапа. */
+  contractSignedAt: optionalDate,
 
   billingMonthly: z.boolean(),
   /// Минорные единицы. Отрицательная сумма — почти наверняка опечатка.
@@ -57,9 +59,9 @@ const projectFields = {
  */
 export const WORK_TYPES = [
   { value: "contract", label: "Договорной" },
+  { value: "support", label: "Техническое сопровождение" },
+  { value: "internal", label: "Наш проект" },
   { value: "oneoff", label: "Разовая работа" },
-  { value: "support", label: "Сопровождение" },
-  { value: "internal", label: "Свой проект" },
 ] as const;
 
 export const createProjectBody = z
@@ -140,6 +142,7 @@ export interface ProjectDto {
   workType: string | null;
   contractNumber: string | null;
   contractDate: string | null;
+  contractSignedAt: string | null;
 
   billingMonthly: boolean;
   monthlyAmountMinor: number | null;
@@ -267,24 +270,36 @@ function periodsBetween(from: string, to: string): string[] {
  * «Запланирован», статуса по умолчанию, поднимал бы утреннюю сводку каждый день.
  */
 export function unbilled(
-  project: {
-    status: string;
-    billingMonthly: boolean;
-    workType: string | null;
-    archivedAt: Date | null;
-    startedAt: Date | null;
-    createdAt: Date;
-    unbilledFrom: string | null;
-  },
+  project: UnbilledProject,
   invoices: { kind: string; period: string }[],
   timeZone: string,
 ): { period: string | null; count: number } {
+  const missing = unbilledPeriods(project, invoices, timeZone);
+  return { period: missing[0] ?? null, count: missing.length };
+}
+
+interface UnbilledProject {
+  status: string;
+  billingMonthly: boolean;
+  workType: string | null;
+  archivedAt: Date | null;
+  startedAt: Date | null;
+  createdAt: Date;
+  unbilledFrom: string | null;
+}
+
+/** Сами месяцы без счёта, от старых к новым: в карточке это строки без отметок. */
+export function unbilledPeriods(
+  project: UnbilledProject,
+  invoices: { kind: string; period: string }[],
+  timeZone: string,
+): string[] {
   if (
     project.archivedAt ||
     project.status !== "active" ||
     billingMode(project) !== "monthly"
   ) {
-    return { period: null, count: 0 };
+    return [];
   }
 
   const issued = new Set(
@@ -308,8 +323,32 @@ export function unbilled(
       ? started
       : first;
 
-  const missing = periodsBetween(from, to).filter((period) => !issued.has(period));
-  return { period: missing[0] ?? null, count: missing.length };
+  return periodsBetween(from, to).filter((period) => !issued.has(period));
+}
+
+/**
+ * Положены ли проекту документы за этот месяц: то же условие, по которому их заводит
+ * запуск в начале месяца. Проект, который начнётся позже, ещё ничего не должен.
+ */
+export function owesMonth(
+  project: {
+    status: string;
+    billingMonthly: boolean;
+    workType: string | null;
+    archivedAt: Date | null;
+    startedAt: Date | null;
+    deletedAt: Date | null;
+  },
+  timeZone: string,
+  period = currentPeriod(timeZone),
+): boolean {
+  return (
+    !project.deletedAt &&
+    !project.archivedAt &&
+    project.status === "active" &&
+    billingMode(project) === "monthly" &&
+    (!project.startedAt || currentPeriod(timeZone, project.startedAt) <= period)
+  );
 }
 
 function projectPayment(item: ProjectWithRelations, timeZone: string): ProjectPayment {
@@ -436,6 +475,7 @@ export function toProjectDto(item: ProjectWithRelations, timeZone: string): Proj
     workType: item.workType,
     contractNumber: item.contractNumber,
     contractDate: item.contractDate?.toISOString() ?? null,
+    contractSignedAt: item.contractSignedAt?.toISOString() ?? null,
     billingMonthly: item.billingMonthly,
     monthlyAmountMinor: item.monthlyAmountMinor,
     currency: item.currency,

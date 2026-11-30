@@ -34,7 +34,25 @@ export const TASK_ROW_SELECT = {
   subtasks: { where: { deletedAt: null }, select: { status: true } },
 } as const;
 
-export type TaskRow = Prisma.TaskGetPayload<{ select: typeof TASK_ROW_SELECT }>;
+export type TaskRow = Prisma.TaskGetPayload<{ select: typeof TASK_ROW_SELECT }> & {
+  /** Сколько у задачи заметок: «💬 2» в строке. Счётчик отдельным запросом, см. `withNotes`. */
+  notes?: number;
+};
+
+/**
+ * Число заметок к строкам. Заметки полиморфные, связи с задачей у них нет, поэтому одним
+ * запросом на весь список, а не по запросу на строку.
+ */
+export async function withNotes(rows: TaskRow[]): Promise<TaskRow[]> {
+  if (rows.length === 0) return rows;
+  const counts = await prisma.note.groupBy({
+    by: ["entityId"],
+    where: { entity: "task", entityId: { in: rows.map((row) => row.id) } },
+    _count: { _all: true },
+  });
+  const byId = new Map(counts.map((item) => [item.entityId, item._count._all]));
+  return rows.map((row) => ({ ...row, notes: byId.get(row.id) ?? 0 }));
+}
 
 /**
  * Задачи по условию, видимые человеку. `open: false` — и закрытые тоже. `archived` — и
@@ -56,7 +74,9 @@ export async function findTaskRows(
     select: TASK_ROW_SELECT,
     take: 300,
   });
-  return options.archived ? rows : rows.filter((row) => !row.parent?.archivedAt);
+  return withNotes(
+    options.archived ? rows : rows.filter((row) => !row.parent?.archivedAt),
+  );
 }
 
 /** От срочной к низкой: `TASK_PRIORITIES` идёт наоборот. */
@@ -118,6 +138,7 @@ function lineOf(task: TaskRow, number: number, options: LineOptions): string {
     const done = task.subtasks.filter((sub) => sub.status === "done").length;
     meta.push(`🧩 ${done}/${task.subtasks.length}`);
   }
+  if (task.notes) meta.push(`💬 ${task.notes}`);
   if (task.project) meta.push(escapeHtml(task.project.title));
   if (options.due !== false && task.dueAt) {
     meta.push(`до ${formatDay(task.dueAt, env.TIMEZONE)}`);
@@ -274,7 +295,13 @@ export async function archiveMessage(
       : `🗄 <b>Архив: ${total}</b>`;
   return renderTaskList(
     header,
-    [{ title: null, tasks, options: { due: false, closed: true } }],
+    [
+      {
+        title: null,
+        tasks: await withNotes(tasks),
+        options: { due: false, closed: true },
+      },
+    ],
     "a",
   );
 }

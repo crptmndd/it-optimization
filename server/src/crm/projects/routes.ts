@@ -15,7 +15,8 @@ import { invalidInput } from "../http.js";
 import { briefNotes, listNotes, noteRoutesFor } from "../notes.js";
 import { assertDevelopers } from "../people.js";
 import { invoiceRoutes } from "./invoices.js";
-import { rememberUnbilledMonth } from "./monthly-documents.js";
+import { ensureMonthDocuments, rememberUnbilledMonth } from "./monthly-documents.js";
+import { monthRoutes } from "./months.js";
 import {
   billingMode,
   CLOSED_PROJECT_STATUSES,
@@ -25,6 +26,7 @@ import {
   reorderProjectsBody,
   listProjectsQuery,
   OPEN_PROJECT_STATUSES,
+  owesMonth,
   PROJECT_RELATIONS,
   projectDtoFor,
   projectRelationsFor,
@@ -95,7 +97,11 @@ function archiveHandler(action: "archive" | "unarchive") {
         where: { id, deletedAt: null, archivedAt: archive ? null : { not: null } },
         data: { archivedAt: archive ? new Date() : null },
       });
-      if (count > 0) await rememberUnbilledMonth(tx, id);
+      if (count > 0) {
+        // Из архива проект может вернуться в работу, а месяц за это время начался.
+        if (!archive) await ensureMonthDocuments(tx, id);
+        await rememberUnbilledMonth(tx, id);
+      }
       return count;
     });
 
@@ -188,7 +194,7 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
     if (!placed.ok) return reply.code(400).send({ error: placed.error });
     const status = placed.status as ProjectStatusValue;
     const currency = input.currency ?? "rub";
-    const project = await prisma.project.create({
+    const created = await prisma.project.create({
       data: {
         title: input.title,
         description: input.description ?? null,
@@ -201,6 +207,7 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
         workType: input.workType ?? null,
         contractNumber: input.contractNumber ?? null,
         contractDate: input.contractDate ?? null,
+        contractSignedAt: input.contractSignedAt ?? null,
         billingMonthly: nextBillingMonthly(input),
         monthlyAmountMinor: input.monthlyAmountMinor ?? null,
         currency,
@@ -213,6 +220,12 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
           },
         }),
       },
+      select: { id: true },
+    });
+    // Заведённый сразу в работу помесячный проект получает счёт и акт за этот месяц.
+    await ensureMonthDocuments(prisma, created.id);
+    const project = await prisma.project.findUniqueOrThrow({
+      where: { id: created.id },
       include: PROJECT_RELATIONS,
     });
 
@@ -283,6 +296,9 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
     if (input.workType !== undefined) data.workType = input.workType;
     if (input.contractNumber !== undefined) data.contractNumber = input.contractNumber;
     if (input.contractDate !== undefined) data.contractDate = input.contractDate;
+    if (input.contractSignedAt !== undefined) {
+      data.contractSignedAt = input.contractSignedAt;
+    }
     if (input.monthlyAmountMinor !== undefined)
       data.monthlyAmountMinor = input.monthlyAmountMinor;
     if (input.currency !== undefined) data.currency = input.currency;
@@ -324,13 +340,16 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
         });
       }
 
-      const updated = await tx.project.update({
+      await tx.project.update({ where: { id: existing.id }, data });
+      // Только на смене: удалённую вручную запись правка названия не возвращает.
+      if (!owesMonth(existing, env.TIMEZONE)) {
+        await ensureMonthDocuments(tx, existing.id);
+      }
+      await rememberUnbilledMonth(tx, existing.id);
+      return tx.project.findUniqueOrThrow({
         where: { id: existing.id },
-        data,
         include: PROJECT_RELATIONS,
       });
-      await rememberUnbilledMonth(tx, existing.id);
-      return updated;
     });
 
     await audit(request, {
@@ -412,6 +431,7 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
   );
 
   await invoiceRoutes(app);
+  await monthRoutes(app);
   await stageRoutes(app);
 
   app.delete("/projects/:id", { preHandler: requireAdmin }, async (request, reply) => {

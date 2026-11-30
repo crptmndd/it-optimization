@@ -402,6 +402,14 @@ export function ProjectStages({
         </div>
       )}
 
+      {allPaid && (
+        <p className="text-muted-foreground mt-3 text-[13px] font-medium">
+          {project.archivedAt
+            ? "Все этапы оплачены, проект в архиве. Снятая оплата вернёт его обратно."
+            : "Все этапы оплачены."}
+        </p>
+      )}
+
       {error && (
         <div className="mt-3">
           <ErrorNote>{error}</ErrorNote>

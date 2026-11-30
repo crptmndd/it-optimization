@@ -517,8 +517,11 @@ model Project {
   /// уточняется по ходу, а миграция ради нового варианта — перебор.
   workType String? @map("work_type")
 
-  contractNumber String?   @map("contract_number")
-  contractDate   DateTime? @map("contract_date")
+  contractNumber   String?   @map("contract_number")
+  contractDate     DateTime? @map("contract_date")
+  /// Когда договор подписан. Отдельно от даты договора: договор датируют и
+  /// отправляют раньше, чем он вернётся подписанным, а отслеживают именно это.
+  contractSignedAt DateTime? @map("contract_signed_at")
   /// Дата акта по проекту в целом. Не вводится и API больше не отдаётся: акты
   /// живут записями в invoices. Колонка оставлена, чтобы откат API ничего не
   /// терял и старые значения можно было прочитать из базы.

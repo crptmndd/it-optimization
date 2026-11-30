@@ -37,6 +37,38 @@ export async function ensureStages(
   });
 }
 
+function allPaid(stages: { paidAt: Date | null }[]): boolean {
+  return (
+    stages.length === STAGE_POSITIONS.length && stages.every((stage) => stage.paidAt)
+  );
+}
+
+/**
+ * Договор, оплаченный до последнего этапа, уходит в архив сам: работа сдана и оплачена, и
+ * на доске он только мешает. Не удаляется: остаётся в «Архиве», в поиске и в «Счетах».
+ * Снятая отметка возвращает его обратно, иначе ошибочное нажатие на последний этап прятало
+ * бы живой проект.
+ *
+ * Именно переход, а не состояние: договор, который вернули из архива руками с уже
+ * оплаченными этапами, следующая правка этапа обратно не отправит.
+ */
+async function followPayment(
+  tx: Prisma.TransactionClient,
+  projectId: string,
+  before: { paidAt: Date | null }[],
+  after: { paidAt: Date | null }[],
+): Promise<"archive" | "unarchive" | null> {
+  const was = allPaid(before);
+  const now = allPaid(after);
+  if (was === now) return null;
+  const { count } = await tx.project.updateMany({
+    where: { id: projectId, archivedAt: now ? null : { not: null } },
+    data: { archivedAt: now ? new Date() : null },
+  });
+  if (count === 0) return null;
+  return now ? "archive" : "unarchive";
+}
+
 /** Равные части, копейки остатка на последнюю: 10001 → 3333, 3333, 3335. */
 export function splitAmount(totalMinor: number, parts: number): number[] {
   const part = Math.floor(totalMinor / parts);
@@ -383,11 +415,14 @@ export async function stageRoutes(app: FastifyInstance): Promise<void> {
             },
           });
 
+          const next = stages.map((item) => (item.id === updated.id ? updated : item));
           return {
             mode,
             previousPaidAt: stage.paidAt,
             updated,
-            stages: stages.map((item) => (item.id === updated.id ? updated : item)),
+            stages: next,
+            moved:
+              mode === "stages" ? await followPayment(tx, projectId, stages, next) : null,
           };
         });
 
@@ -402,6 +437,14 @@ export async function stageRoutes(app: FastifyInstance): Promise<void> {
             },
           },
         });
+        if (result.moved) {
+          await audit(request, {
+            entity: "projects",
+            entityId: projectId,
+            action: result.moved,
+            diff: { via: "stages" },
+          });
+        }
 
         return reply.send({
           stage: toStageDto(result.updated, result.stages, result.mode),

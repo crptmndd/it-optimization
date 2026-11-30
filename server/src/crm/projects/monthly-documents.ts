@@ -1,27 +1,68 @@
-import type { Prisma } from "@prisma/client";
+import type { Currency, Prisma } from "@prisma/client";
 import { prisma } from "../../db.js";
 import { env } from "../../env.js";
 import { notifyAdmins } from "../../notify/notifications.js";
 import { escapeHtml, fitMessage } from "../../notify/telegram.js";
 import { periodTitle, zonedNow } from "../../notify/zone.js";
-import { formatMoney } from "../currency.js";
-import { currentPeriod, unbilled } from "./dto.js";
+import { currentPeriod, owesMonth, unbilled } from "./dto.js";
 
 /**
  * Автодокументы: в начале месяца система сама заводит счёт и акт у каждого
  * проекта в сопровождении, чтобы не создавать их руками.
  *
  * Это записи, а не файлы: PDF требует реквизитов, нумерации и НДС, а болит «за
- * апрель забыли». Запись без суммы — нормальное состояние: сумму могли ещё не
- * назвать, и подпись «сумма не указана» считается из `null`.
+ * апрель забыли». Запись без суммы — нормальное состояние: человеку важно, оплачен ли
+ * месяц и выставлен ли акт, а не сколько в нём денег.
  *
  * Отметка в `job_runs` — месяц, а не день, намеренно: иначе вручную удалённый
- * ошибочный счёт возвращался бы на следующее утро. Проект, ставший подходящим
- * после запуска, получит документы со следующего месяца, а текущий покажет блок
- * «Не выставлено». Прошлые месяцы не дозаполняются по той же причине.
+ * ошибочный счёт возвращался бы на следующее утро. Прошлые месяцы запуск не дозаполняет
+ * по той же причине. Проект, ставший подходящим посреди месяца, получает документы за
+ * него сразу, в том же запросе (`ensureMonthDocuments`): раньше он ждал следующего месяца
+ * и всё это время числился «без счёта».
  */
 
 export const MONTHLY_DOCUMENTS_JOB = "monthly-documents";
+
+/**
+ * Записи за месяц: счёт считается выставленным в тот же день, а акт — нет. «Акт выставлен»
+ * — отметка человека, который его отправил; со старой датой, проставленной системой, все
+ * акты значились бы выставленными сами собой, и отмечать было бы нечего.
+ */
+export function monthRecords(
+  project: { id: string; monthlyAmountMinor: number | null; currency: Currency },
+  period: string,
+  now: Date,
+): Prisma.InvoiceCreateManyInput[] {
+  const common = {
+    projectId: project.id,
+    period,
+    amountMinor: project.monthlyAmountMinor,
+    currency: project.currency,
+  };
+  return [
+    { ...common, kind: "invoice", issuedAt: now },
+    { ...common, kind: "act", issuedAt: null },
+  ];
+}
+
+/**
+ * Документы за текущий месяц проекту, который стал подходящим: создан, взят в работу,
+ * вернулся из архива или из корзины, сменил вид работы. Зовётся только на этой смене, а не
+ * на каждом сохранении: иначе удалённая вручную запись возвращалась бы с любой правкой
+ * названия. Повтор ничего не меняет: готовые записи пропускаются.
+ */
+export async function ensureMonthDocuments(
+  tx: Prisma.TransactionClient,
+  projectId: string,
+): Promise<void> {
+  const project = await tx.project.findUnique({ where: { id: projectId } });
+  if (!project || !owesMonth(project, env.TIMEZONE)) return;
+  const now = new Date();
+  await tx.invoice.createMany({
+    data: monthRecords(project, currentPeriod(env.TIMEZONE, now), now),
+    skipDuplicates: true,
+  });
+}
 
 /**
  * Запоминает месяц, который старое сопровождение без записей показывает в блоке
@@ -79,22 +120,17 @@ interface Log {
 interface CreatedBill {
   title: string;
   client: string | null;
-  amountMinor: number | null;
-  currency: "rub" | "usd";
 }
 
+/** Без сумм, по решению владельца: важно, за какие проекты счёт за месяц появился. */
 function billsMessage(period: string, bills: CreatedBill[]): string {
   const lines = bills.map((bill) => {
-    const amount =
-      bill.amountMinor === null
-        ? "сумма не указана"
-        : formatMoney(bill.amountMinor, bill.currency);
     const client = bill.client ? ` · ${escapeHtml(bill.client)}` : "";
-    return `• ${escapeHtml(bill.title)} — ${amount}${client}`;
+    return `• ${escapeHtml(bill.title)}${client}`;
   });
   // Метка месяца уже стоит: сообщение, не прошедшее по длине, не повторится никогда.
   return fitMessage(
-    [`🧾 <b>Счета за ${periodTitle(period)}</b>`, ...lines],
+    [`🧾 <b>Счета и акты за ${periodTitle(period)}</b>`, ...lines],
     (dropped) => `…и ещё ${dropped}`,
   );
 }
@@ -161,17 +197,9 @@ export async function runMonthlyDocumentsIfDue(
   const taken = new Set(existing.map((item) => `${item.projectId}:${item.kind}`));
 
   const data = projects.flatMap((project) =>
-    (["invoice", "act"] as const)
-      .filter((kind) => !taken.has(`${project.id}:${kind}`))
-      .map((kind) => ({
-        projectId: project.id,
-        kind,
-        period,
-        amountMinor: project.monthlyAmountMinor,
-        currency: project.currency,
-        // Запись подготовлена системой: дата нужна колонке «когда» и возрасту долга.
-        issuedAt: now,
-      })),
+    monthRecords(project, period, now).filter(
+      (record) => !taken.has(`${project.id}:${record.kind}`),
+    ),
   );
 
   // Отметка в одной транзакции с записью и после неё, не до: сбой посреди записи
@@ -194,14 +222,7 @@ export async function runMonthlyDocumentsIfDue(
   const bills = created.flatMap((row): CreatedBill[] => {
     const project = byId.get(row.projectId);
     if (row.kind !== "invoice" || !project) return [];
-    return [
-      {
-        title: project.title,
-        client: project.client?.name ?? null,
-        amountMinor: row.amountMinor,
-        currency: row.currency,
-      },
-    ];
+    return [{ title: project.title, client: project.client?.name ?? null }];
   });
   bills.sort((a, b) => a.title.localeCompare(b.title, "ru"));
 

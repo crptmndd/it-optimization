@@ -160,8 +160,26 @@ export interface TaskNotice {
   parent?: { id: string; title: string } | null;
 }
 
-/** Длиннее в чате не читают: подробности лежат в карточке, до неё одна кнопка. */
-const NOTE_LIMIT = 280;
+/** Заметка в задаче: в чате её показывают целиком, пока она не длиннее этого. */
+export interface TaskNote {
+  body: string;
+  /** Имя автора. Почты тут нет: сообщение видит и общий чат. */
+  author: string | null;
+  createdAt: Date | null;
+}
+
+/** Длиннее в чате не читают: целиком заметка — по кнопке «💬 Все заметки». */
+const NOTE_LIMIT = 500;
+
+/** Когда заметок несколько, место делится на всех. */
+const NOTE_LIST_LIMIT = 400;
+const VOICE_NOTE_LIST_LIMIT = 900;
+
+/**
+ * Сколько знаков отдаём заметкам вместе. Под ними ещё список подзадач на две тысячи, и
+ * телеграм не примет сообщение длиннее 4096.
+ */
+const NOTES_BUDGET = 1500;
 
 /** Метка дословной расшифровки голосового в заметке задачи (`withTranscript` в intake). */
 export const VOICE_NOTE_MARK = "🎙 Голосом, дословно:";
@@ -179,6 +197,96 @@ function shorten(text: string): string {
   const limit = clean.includes(VOICE_NOTE_MARK) ? VOICE_NOTE_LIMIT : NOTE_LIMIT;
   if (clean.length <= limit) return clean;
   return `${clean.slice(0, limit).trimEnd()}…`;
+}
+
+/**
+ * Заметки задачи, сверху свежие: последняя — то, что человек первым увидит на карточке.
+ * Без заметок остаётся `description`: он есть только у старой вкладки.
+ */
+export async function notesOf(task: {
+  id: string;
+  description: string | null;
+}): Promise<TaskNote[]> {
+  const notes = await prisma.note.findMany({
+    where: { entity: "task", entityId: task.id },
+    orderBy: { createdAt: "desc" },
+    select: { body: true, createdAt: true, author: { select: { name: true } } },
+  });
+  if (notes.length === 0) {
+    return task.description?.trim()
+      ? [{ body: task.description, author: null, createdAt: null }]
+      : [];
+  }
+  return notes.map((note) => ({
+    body: note.body,
+    author: note.author?.name?.trim() || null,
+    createdAt: note.createdAt,
+  }));
+}
+
+interface NoteBlock {
+  lines: string[];
+  /** Что-то показано не целиком: тогда под сообщением есть «💬 Все заметки». */
+  trimmed: boolean;
+}
+
+/** Пустое место короче этого начинать текст не стоит: получится одно слово с многоточием. */
+const NOTE_TAIL_ROOM = 80;
+
+/** Обрезает до предела, на случай если не влезло; сам текст не меняется. */
+function cutTo(text: string, limit: number): string {
+  return text.length <= limit ? text : `${text.slice(0, limit).trimEnd()}…`;
+}
+
+/**
+ * Одна заметка — как в шаблоне владельца, одной строкой. Несколько — с автором и днём,
+ * сверху свежие. Место делится на всех: голосовое в полторы тысячи знаков не должно
+ * вытеснять короткие заметки рядом, поэтому в списке у него меньше, чем в одиночку, а не
+ * поместившееся не мешает более коротким после него.
+ */
+function noteBlock(notes: TaskNote[], timeZone: string): NoteBlock {
+  const filled = notes
+    .map((note) => ({ ...note, body: note.body.trim() }))
+    .filter((note) => note.body);
+  if (filled.length === 0) return { lines: [], trimmed: false };
+  if (filled.length === 1) {
+    const body = filled[0]!.body;
+    const text = shorten(body);
+    return { lines: [`💬 ${escapeHtml(text)}`], trimmed: text !== body };
+  }
+
+  const lines = [`💬 <b>Заметки</b> (${filled.length}):`];
+  let used = 0;
+  let hidden = 0;
+  let trimmed = false;
+  for (const note of filled) {
+    const day = note.createdAt ? formatDate(note.createdAt, timeZone).slice(0, 5) : null;
+    const who = [note.author, day].filter(Boolean).join(", ");
+    const head = who ? `${who}: ` : "• ";
+    const limit = note.body.includes(VOICE_NOTE_MARK)
+      ? VOICE_NOTE_LIST_LIMIT
+      : NOTE_LIST_LIMIT;
+    const room = NOTES_BUDGET - used - head.length;
+    if (room < Math.min(NOTE_TAIL_ROOM, note.body.length)) {
+      hidden += 1;
+      continue;
+    }
+    const text = cutTo(note.body, Math.min(limit, room));
+    if (text !== note.body) trimmed = true;
+    used += head.length + text.length + 1;
+    lines.push(
+      who
+        ? `<i>${escapeHtml(who)}</i>: ${escapeHtml(text)}`
+        : `${head}${escapeHtml(text)}`,
+    );
+  }
+  if (hidden > 0) lines.push(`…и ещё ${hidden}`);
+  return { lines, trimmed: trimmed || hidden > 0 };
+}
+
+/** Сколько заметок за кнопкой «Все заметки»: 0 — все и так показаны целиком. */
+export function notesBehindButton(notes: TaskNote[], timeZone: string): number {
+  return noteBlock(notes, timeZone).trimmed ? notes.length : 0;
 }
 
 /** Подпись в мужском роде, а не как в форме: здесь она стоит после слова «Приоритет». */
@@ -204,14 +312,14 @@ function dueLine(date: Date, timeZone: string): string {
  */
 export function taskMessage(input: {
   task: TaskNotice;
-  note: string | null;
+  notes: TaskNote[];
   people: string[];
   timeZone: string;
 }): string {
-  const { task, note, people, timeZone } = input;
+  const { task, notes, people, timeZone } = input;
 
   const lines = [`📌 <b>${escapeHtml(task.title)}</b>`];
-  if (note?.trim()) lines.push(`💬 ${escapeHtml(shorten(note))}`);
+  lines.push(...noteBlock(notes, timeZone).lines);
   if (task.parent) lines.push(`🧩 В задаче: ${escapeHtml(task.parent.title)}`);
 
   lines.push("", assigneeLine(people), "", PRIORITY_LINES[task.priority]);
@@ -240,6 +348,8 @@ interface KeyboardTask {
   archivedAt?: Date | null;
   /** Сколько файлов у задачи (у подзадачи — у родителя): есть — есть и «🗂 Файлы». */
   files?: number;
+  /** Сколько заметок не показано целиком: есть — есть и «💬 Все заметки». */
+  notes?: number;
 }
 
 /**
@@ -278,11 +388,18 @@ export function taskActionRows(task: KeyboardTask): Keyboard {
   const edit = { text: "✏️ Редактировать", callback_data: `e:menu:${task.id}` };
   // «Файлы» встают рядом с одной из кнопок, а не третьей в ряд: на телефоне три кнопки
   // в ряду обрезают подписи.
-  if (closed) return show ? [first, [file, show], [edit]] : [first, [file, edit]];
+  // Заметок всего одна строка кнопки: рядом с другими на телефоне подпись не влезет.
+  const all = task.notes
+    ? [[{ text: `💬 Все заметки (${task.notes})`, callback_data: `s:note:${task.id}` }]]
+    : [];
+  if (closed) {
+    return [...(show ? [first, [file, show], [edit]] : [first, [file, edit]]), ...all];
+  }
   return [
     first,
     [{ text: "📅 Изменить срок", callback_data: `s:due:${task.id}` }, file],
     show ? [edit, show] : [edit],
+    ...all,
   ];
 }
 
@@ -377,19 +494,6 @@ export interface TaskNotifyOptions {
   skip?: string | null;
 }
 
-/**
- * Последняя заметка: при постановке она единственная, при назначении это то, что человек
- * первым увидит на карточке. `description` остаётся только у старой вкладки.
- */
-async function taskNote(task: TaskNotice): Promise<string | null> {
-  const note = await prisma.note.findFirst({
-    where: { entity: "task", entityId: task.id },
-    orderBy: { createdAt: "desc" },
-    select: { body: true },
-  });
-  return note?.body ?? task.description;
-}
-
 export async function notifyTask(
   task: TaskNotice,
   people: string[],
@@ -400,10 +504,14 @@ export async function notifyTask(
 
   const accounts = await accountChatsOf(people);
   const others = people.filter((name) => !accounts.get(name)?.admin);
-  const note = await taskNote(task);
+  const notes = await notesOf(task);
   const files = await countFiles(task.parent?.id ?? task.id);
   const subtasks = task.parent ? [] : await subtasksOf(task.id);
-  const button = taskKeyboard({ ...task, files });
+  const button = taskKeyboard({
+    ...task,
+    files,
+    notes: notesBehindButton(notes, env.TIMEZONE),
+  });
   // Скриншоты и пункты-подзадачи чаще всего и есть суть поручения: исполнитель должен
   // видеть их ещё до того, как откроет задачу.
   const withFiles = (text: string) => [text, ...taskTail(files, subtasks)].join("\n");
@@ -411,7 +519,7 @@ export async function notifyTask(
   const privateText = withFiles(
     taskMessage({
       task,
-      note,
+      notes,
       people: task.developers.map(escapeHtml),
       timeZone: env.TIMEZONE,
     }),
@@ -444,7 +552,7 @@ export async function notifyTask(
   const text = withFiles(
     taskMessage({
       task,
-      note,
+      notes,
       people: task.developers.map((name) => tags.get(name) ?? escapeHtml(name)),
       timeZone: env.TIMEZONE,
     }),

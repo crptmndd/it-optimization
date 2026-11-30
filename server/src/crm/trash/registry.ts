@@ -1,6 +1,9 @@
 import { prisma } from "../../db.js";
 import type { NoteEntity } from "../notes.js";
-import { rememberUnbilledMonth } from "../projects/monthly-documents.js";
+import {
+  ensureMonthDocuments,
+  rememberUnbilledMonth,
+} from "../projects/monthly-documents.js";
 
 /**
  * Корзина: что удалено, но ещё может вернуться.
@@ -122,6 +125,7 @@ export const TRASH = {
           where: { projectId: id, deletedAt: { gte: deletedAt } },
           data: { deletedAt: null },
         });
+        await ensureMonthDocuments(tx, id);
         await rememberUnbilledMonth(tx, id);
       });
     },

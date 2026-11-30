@@ -21,6 +21,7 @@ import { deadlinesList } from "./reminders.js";
 import { weeklyReport } from "./weekly.js";
 import { handleEdit } from "./task-edit.js";
 import { sendTaskFiles } from "./task-files.js";
+import { sendTaskNotes } from "./task-notes.js";
 import {
   listKindOf,
   refreshTaskMessage,
@@ -254,6 +255,11 @@ export async function handleTaskAction(query: TgCallbackQuery, log: Log): Promis
     return;
   }
 
+  if (code === "note") {
+    await showNotes(query, presser, taskId, log);
+    return;
+  }
+
   const action = ACTIONS[code];
   if (!action) {
     await answerCallback(query.id);
@@ -309,6 +315,52 @@ export async function handleTaskAction(query: TgCallbackQuery, log: Log): Promis
       footer: footerOf(code, task, presser.name),
     }),
   ]);
+}
+
+/** Кому сейчас уходят заметки какой задачи: второе нажатие, пока идёт первое, не повторяет их. */
+const sendingNotes = new Set<string>();
+
+/**
+ * «💬 Все заметки»: заметки задачи целиком. Как файлы, только лично тому, кто нажал: в
+ * общем чате их увидели бы те, кому задача в CRM не видна.
+ */
+async function showNotes(
+  query: TgCallbackQuery,
+  presser: TeamUser,
+  taskId: string,
+  log: Log,
+): Promise<void> {
+  const message = query.message!;
+  const chatId = String(message.chat.id);
+  const task = await prisma.task.findFirst({
+    where: reachableTask(taskId, presser.viewer),
+    select: { id: true, title: true },
+  });
+  if (!task) {
+    await answerCallback(query.id, "Эта задача вам недоступна.");
+    return;
+  }
+
+  const inPrivate = isPrivateChat(chatId);
+  const target = inPrivate ? chatId : String(query.from.id);
+  const key = `${target}:${task.id}`;
+  if (sendingNotes.has(key)) {
+    await answerCallback(query.id, "Уже отправляю");
+    return;
+  }
+  sendingNotes.add(key);
+  await answerCallback(
+    query.id,
+    inPrivate ? "Отправляю заметки…" : "Заметки придут вам в личные сообщения с ботом",
+  );
+  void sendTaskNotes({
+    taskId: task.id,
+    title: task.title,
+    chatId: target,
+    replyTo: inPrivate ? message.message_id : undefined,
+  })
+    .catch((cause: unknown) => log.warn({ err: cause }, "заметки задачи не отправлены"))
+    .finally(() => sendingNotes.delete(key));
 }
 
 /** Кому сейчас уходят файлы какой задачи: второе нажатие, пока идёт первое, не дублирует альбом. */

@@ -28,6 +28,11 @@ export interface BillDto {
   currency: Currency;
   issuedAt: string | null;
   paidAt: string | null;
+  /**
+   * Акт за тот же месяц, только у счёта: «Счета» показывают, выставлен ли он. Акта нет —
+   * null, этапы договора его не имеют вовсе.
+   */
+  act: { id: string; issuedAt: string | null } | null;
   note: string | null;
   createdAt: string;
   project: {
@@ -66,6 +71,10 @@ function toBillProject(project: BillProject): BillDto["project"] {
     client: project.client?.name ?? null,
     clientId: project.client?.id ?? null,
   };
+}
+
+function actBrief(act: { id: string; issuedAt: Date | null } | undefined) {
+  return act ? { id: act.id, issuedAt: act.issuedAt?.toISOString() ?? null } : null;
 }
 
 /** Одно правило на все срезы: какой этап вообще считается счётом. */
@@ -125,6 +134,7 @@ function stageBills(
       currency: stage.currency,
       issuedAt: stage.issuedAt?.toISOString() ?? null,
       paidAt: stage.paidAt?.toISOString() ?? null,
+      act: null,
       note: stage.note,
       createdAt: stage.createdAt.toISOString(),
       project: toBillProject(project),
@@ -176,6 +186,18 @@ export async function listBills(
     }),
   ]);
 
+  // Акты — отдельный короткий запрос: соединять две строки одной таблицы по проекту и
+  // месяцу в запросе Prisma нечем, а в «Счетах» их десятки.
+  const acts = await prisma.invoice.findMany({
+    where: {
+      kind: "act",
+      project,
+      period: { in: [...new Set(invoices.map((invoice) => invoice.period))] },
+    },
+    select: { id: true, projectId: true, period: true, issuedAt: true },
+  });
+  const actOf = new Map(acts.map((act) => [`${act.projectId}:${act.period}`, act]));
+
   const bills: BillDto[] = [
     ...invoices.map((invoice): BillDto => ({
       id: invoice.id,
@@ -186,6 +208,7 @@ export async function listBills(
       currency: invoice.currency,
       issuedAt: invoice.issuedAt?.toISOString() ?? null,
       paidAt: invoice.paidAt?.toISOString() ?? null,
+      act: actBrief(actOf.get(`${invoice.projectId}:${invoice.period}`)),
       note: invoice.note,
       createdAt: invoice.createdAt.toISOString(),
       project: toBillProject(invoice.project),

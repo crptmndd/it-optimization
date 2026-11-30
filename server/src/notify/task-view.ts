@@ -4,7 +4,14 @@ import { prisma } from "../db.js";
 import { env } from "../env.js";
 import { loadCardTask, renderCard } from "./intake/cards.js";
 import type { ListKind } from "./my-tasks.js";
-import { countFiles, taskKeyboard, taskMessage, taskTail } from "./notifications.js";
+import {
+  countFiles,
+  notesBehindButton,
+  notesOf,
+  taskKeyboard,
+  taskMessage,
+  taskTail,
+} from "./notifications.js";
 import { editMessage, escapeHtml, type Keyboard } from "./telegram.js";
 
 /**
@@ -27,15 +34,6 @@ export const TASK_VIEW = {
 
 export type ViewTask = Prisma.TaskGetPayload<{ include: typeof TASK_VIEW }>;
 
-async function noteOf(task: { id: string; description: string | null }) {
-  const note = await prisma.note.findFirst({
-    where: { entity: "task", entityId: task.id },
-    orderBy: { createdAt: "desc" },
-    select: { body: true },
-  });
-  return note?.body ?? task.description;
-}
-
 /**
  * Задача тем же видом, что и уведомление о ней, плюс строка о последнем действии.
  * Проект показывается только в задаче из списка: в уведомлении его нет по шаблону
@@ -45,10 +43,11 @@ export async function renderTask(
   task: ViewTask,
   options: { footer?: string; project?: boolean; back?: ListKind } = {},
 ): Promise<{ text: string; keyboard: Keyboard }> {
+  const notes = await notesOf(task);
   const lines = [
     taskMessage({
       task,
-      note: await noteOf(task),
+      notes,
       people: task.developers.map(escapeHtml),
       timeZone: env.TIMEZONE,
     }),
@@ -59,7 +58,11 @@ export async function renderTask(
   const files = await countFiles(task.parent?.id ?? task.id);
   lines.push(...taskTail(files, task.subtasks));
   if (options.footer) lines.push("", options.footer);
-  const keyboard = taskKeyboard({ ...task, files });
+  const keyboard = taskKeyboard({
+    ...task,
+    files,
+    notes: notesBehindButton(notes, env.TIMEZONE),
+  });
   if (options.back) withBack(keyboard, options.back);
   return { text: lines.join("\n"), keyboard };
 }

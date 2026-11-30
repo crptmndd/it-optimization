@@ -95,6 +95,15 @@ export function valuesToProjectInput(values: ProjectFormValues): ProjectInput {
   };
 }
 
+/** Что значит вид работы: от него зависят оплата и архив, и это видно до сохранения. */
+const WORK_TYPE_HINTS: Record<string, string> = {
+  contract:
+    "Делаем продукт. Оплата тремя этапами; когда оплачены все, проект сам уйдёт в архив.",
+  support: "Счёт и акт за месяц появляются сами, каждый месяц.",
+  internal: "Наш проект: без счетов и договора.",
+  oneoff: "Разовая работа: счета и акты заводятся вручную.",
+};
+
 /** Блок окна: мелкий заголовок и отступ вместо рамки. */
 function FormBlock({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -289,7 +298,11 @@ export function ProjectFields({
 
       <FormBlock title="Оплата">
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Вид работы" className={showMonthly ? undefined : "sm:col-span-2"}>
+          <Field
+            label="Вид работы"
+            hint={WORK_TYPE_HINTS[values.workType]}
+            className={showMonthly ? undefined : "sm:col-span-2"}
+          >
             <Select
               value={values.workType}
               onChange={setWorkType}
