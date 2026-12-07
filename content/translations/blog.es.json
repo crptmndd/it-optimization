@@ -1,4 +1,125 @@
 {
+  "lending-ili-mnogostranichnyj-sajt": {
+    "title": "Landing page, web de presentación o web completa: qué elegir",
+    "excerpt": "En qué se diferencian los tres formatos, por qué la elección depende de dónde vendrán tus clientes, cuándo basta una web de presentación, cuándo hace falta una landing page y cuándo no hay forma de evitar una web de varias páginas, y cómo combinarlos.",
+    "category": "Sitios web",
+    "lead": "«Necesitamos una web»: así empieza casi cualquier conversación, y casi siempre detrás de esas palabras hay tareas distintas. Uno necesita que la publicidad traiga solicitudes para un solo servicio. Otro, que quien recibió su tarjeta en una reunión encuentre la empresa y compruebe que es real. Un tercero, que los clientes lleguen desde el buscador con veinte búsquedas diferentes. Cada tarea tiene su formato, y equivocarse al elegir sale más caro que la diferencia de precio. Veamos en qué se diferencian una web de presentación, una landing page y una web de varias páginas, cómo elegir según de dónde vendrán los clientes y cuándo conviene combinarlas.",
+    "metaTitle": "Landing page, web de presentación o web completa: qué elegir",
+    "metaDescription": "Web de presentación, landing page o web completa: en qué se diferencian, cómo elegir según el origen de los clientes, cuándo combinarlas y cuánto cuestan.",
+    "sections": [
+      {
+        "heading": "Tres formatos, tres tareas distintas",
+        "body": [
+          "Una web de presentación habla de una empresa o un profesional: quién eres, a qué te dedicas y cómo contactarte. Su tarea es confirmar que existes y que se puede confiar en ti, cuando la persona ya ha oído hablar de ti a conocidos o ha recibido tu tarjeta en una reunión.",
+          "Una landing page vende una sola oferta. La abre alguien que ha hecho clic en un anuncio, y todo en la página, desde la primera pantalla hasta el último bloque, lleva a una sola acción: dejar una solicitud, reservar, comprar.",
+          "Una web de varias páginas es un conjunto de páginas, cada una con su tarea y su búsqueda: una página para cada servicio, casos de éxito, sobre la empresa, contacto, artículos. Atrae a gente desde los buscadores y responde a las preguntas de clientes muy distintos.",
+          "Por fuera, la web de presentación y la landing page se parecen: las dos son una sola página larga. Pero la web de presentación habla un poco de todo, y la landing page de una sola cosa, aunque a fondo. Confundirlas es acabar con una página que no cumple ninguna de las dos tareas."
+        ]
+      },
+      {
+        "heading": "Todo lo decide de dónde vienen los clientes",
+        "body": [
+          "La pregunta principal no es «qué web parece más seria», sino de dónde vendrá la gente. De eso depende con qué disposición llega a la página y qué necesita ver en ella.",
+          "Desde un anuncio, la persona llega con una pregunta concreta que le ha planteado el anuncio y dedica a la página unos segundos. Necesita una landing page o una página que responda justo a esa pregunta.",
+          "Desde el buscador se llega con decenas de búsquedas distintas, y para cada una el buscador busca la página que la trata mejor. Eso es trabajo para una web de varias páginas.",
+          "Por recomendación, la persona llega casi decidida y busca una confirmación: que la empresa es real, a qué se dedica, cómo contactar. Aquí basta una buena web de presentación. Si hay varias fuentes, el formato se elige para la principal y las demás se cubren aparte."
+        ]
+      },
+      {
+        "heading": "Cuándo basta una web de presentación",
+        "body": [
+          "Una web de presentación encaja con un artesano, un consultor, un pequeño estudio o una empresa nueva cuyos clientes llegan por recomendación, por redes sociales o tras una reunión en persona. Esa gente no necesita diez pantallas de persuasión: necesita comprobar rápido que todo está en orden.",
+          "Una buena web de presentación es breve, pero no vacía: quién eres y en qué ayudas, servicios con un precio de referencia, algunos ejemplos de trabajos, reseñas, datos de la empresa, una dirección y varias formas de contacto: teléfono, apps de mensajería, formulario.",
+          "Su principal limitación es el buscador. Una sola página no puede posicionarse bien para búsquedas distintas, y si el posicionamiento está en los planes, conviene hacer la web de presentación desde el principio de forma que se le puedan añadir páginas."
+        ]
+      },
+      {
+        "heading": "Cuándo hace falta una landing page",
+        "body": [
+          "La landing page hace falta cuando hay una oferta y tráfico de pago hacia ella: una campaña de publicidad para un servicio concreto, el lanzamiento de un producto, una promoción, probar la demanda de una idea nueva antes de invertir en ella en serio.",
+          "Su estructura está al servicio de una sola acción: la oferta, las ventajas, cómo funciona, las pruebas, las respuestas a las dudas, el precio, la llamada a la acción. Que no haya un menú que lleve a otra parte no es un descuido, sino algo intencionado.",
+          "Una landing page sin analítica es publicidad a ciegas. Los objetivos de envío de formulario, llamadas y mensajes se configuran antes de lanzar la campaña; si no, no hay forma de saber qué anuncio trae clientes y cuál solo gasta presupuesto."
+        ]
+      },
+      {
+        "heading": "Cuándo hace falta una web de varias páginas",
+        "body": [
+          "Una web de varias páginas la necesita una empresa con varios servicios o líneas de negocio que quiere clientes desde los buscadores, y cualquier negocio en el que la compra no se decide de inmediato: se comparan proveedores, se leen casos de éxito, se comenta con los compañeros.",
+          "En una web así cada servicio tiene su página, con su búsqueda, su descripción, precios, ejemplos y respuestas a las preguntas. Son justo las páginas que el buscador muestra a quien busca un servicio concreto.",
+          "Y la confianza también se construye aquí: páginas sobre la empresa y el equipo, casos de éxito, reseñas, datos de la empresa, artículos. Todo eso se revisa antes de una compra importante, y una sola página no basta."
+        ]
+      },
+      {
+        "heading": "Por qué una landing page no se posiciona",
+        "body": [
+          "El buscador muestra una página para la búsqueda que mejor trata. Una landing page sobre un servicio solo puede subir para ese servicio, y aun así frente a competidores que tienen una sección entera sobre él, con detalles y artículos.",
+          "Si se reúnen diez servicios en una página, ninguno queda tratado lo bastante como para que el buscador la considere la mejor respuesta. El resultado es un texto largo que pierde tanto en el buscador como en la publicidad.",
+          "Por eso las landing pages suelen vivir de la publicidad, y las posiciones en el buscador las gana la web de varias páginas. Es un reparto normal del trabajo, no un defecto de ninguno de los formatos."
+        ]
+      },
+      {
+        "heading": "Por qué llevar anuncios a la portada es un error",
+        "body": [
+          "El error contrario es llevar la publicidad de un servicio concreto a la portada de una web de varias páginas. Alguien hizo clic en un anuncio sobre reparación de aires acondicionados y acabó en una página que habla de todo a la vez: tiene que buscar su servicio en el menú, y muchos no lo hacen.",
+          "Cada anuncio debe llevar a una página que responda justo a lo que promete. Puede ser una landing page aparte o la página del servicio en la web.",
+          "La página de un servicio puede funcionar perfectamente como landing page si tiene una oferta clara, un precio, pruebas y un formulario de solicitud en la propia página, no un enlace «contáctanos» en el pie."
+        ]
+      },
+      {
+        "heading": "Una web más landing pages",
+        "body": [
+          "Para muchas empresas el esquema que funciona no es elegir entre formatos, sino combinarlos. La web principal de varias páginas atrae tráfico desde los buscadores y sostiene la confianza, y las landing pages aparte sirven para campañas de publicidad, promociones y productos nuevos.",
+          "La web vive años y cambia poco a poco. Una landing page de campaña vive meses, y se puede rehacer rápido, lanzar en dos versiones y comparar sin tocar la web principal.",
+          "Para que el conjunto no parezca una colección de páginas ajenas, las landing pages se hacen con la misma identidad visual y los mismos contactos, y se colocan en una sección de la web o en un subdominio de la dirección principal."
+        ]
+      },
+      {
+        "heading": "Empezar en pequeño y crecer",
+        "body": [
+          "Una web de presentación o una landing page es un buen primer paso si se hace pensando en crecer: con un gestor de contenidos que permita añadir páginas, con una estructura de direcciones ordenada y con la analítica conectada.",
+          "Una landing page con la que se probó la demanda se convierte después en la base de la página de un servicio en la web completa: los textos y los argumentos ya se han probado con gente real, y se sabe cuáles funcionan.",
+          "Hay que empezar de cero cuando la primera web se hizo con un constructor que no se puede ampliar o en la plataforma de un proveedor que no te puedes llevar. Conviene comprobarlo antes de empezar el trabajo, no un año después."
+        ]
+      },
+      {
+        "heading": "Errores habituales",
+        "body": [
+          "Una landing page en lugar de una web para una empresa con diez servicios. Una página larga sobre todo a la vez no vende ningún servicio ni se posiciona por ninguno.",
+          "Una web de varias páginas «para crecer» con la mitad de las secciones vacías: «Noticias» con una sola entrada de hace dos años y «Casos de éxito» sin un solo caso. Una sección vacía resta más confianza que su ausencia.",
+          "Una sola landing page para todas las campañas. Cada anuncio promete algo distinto, y una página que intenta responder a todas las promesas a la vez no responde a ninguna.",
+          "Una web de presentación sin precios, ejemplos ni mensajería. Una página corta debe ser densa, no vacía.",
+          "Elegir el formato por presupuesto y no por la tarea. Una landing page barata para una empresa que necesita el buscador no ahorra dinero: aplaza el trabajo que hay que hacer."
+        ]
+      },
+      {
+        "heading": "Cuánto cuesta y cuánto dura",
+        "body": [
+          "Una web de presentación sobre una solución lista, adaptada a tu marca: desde {price:29000} y desde cinco días. Con diseño a medida, botones de mensajería, configuración básica para los buscadores y analítica: desde {price:49000}.",
+          "Una landing page sobre una solución lista, de hasta seis pantallas de contenido, con formulario y analítica: desde {price:59000} y desde 7–10 días. Con diseño a medida para la oferta, un cuestionario, integración con el CRM y objetivos para la publicidad: desde {price:98000}. Con diseño único, versiones A/B y redacción de textos: desde {price:180000}.",
+          "Una web corporativa de hasta siete páginas con contenido: desde {price:120000} y desde diez días. Con diseño a medida, hasta quince páginas con textos, integraciones y configuración ampliada para los buscadores: desde {price:220000} y desde tres semanas.",
+          "De qué se compone el precio de cada formato y qué no suele incluir lo explicamos en detalle en nuestro artículo sobre cuánto cuesta una web."
+        ]
+      },
+      {
+        "heading": "Cinco preguntas antes de elegir",
+        "body": [
+          "¿De dónde vendrán los clientes: de la publicidad, del buscador o por recomendación? Es la pregunta principal, y la respuesta casi siempre nombra el formato al instante.",
+          "¿Cuántos servicios u ofertas tienes que se compran por separado? Uno: basta una landing page o una web de presentación. Varios, y cada uno con demanda en el buscador: necesitas una web de varias páginas.",
+          "¿Cuánto tarda el cliente en decidir y qué comprueba antes de comprar? Cuanto más cara y compleja es la compra, más páginas hacen falta para responder a todas sus preguntas.",
+          "¿Quién actualizará la web y con qué frecuencia? Una web grande que nadie actualiza envejece rápido, y una pequeña pero viva se ve mejor.",
+          "¿Y qué debe cambiar dentro de un año: servicios nuevos, nuevas ciudades y países, ventas a través de la web? El formato y la plataforma se eligen para que ese año no termine en una reconstrucción."
+        ]
+      }
+    ],
+    "takeaways": [
+      "La web de presentación confirma que existes y que se te puede contactar, la landing page vende una oferta a quien llega desde la publicidad, y la web de varias páginas atrae clientes desde los buscadores y responde a las preguntas de gente distinta.",
+      "El formato se elige según la fuente principal de clientes: publicidad, landing page; buscador, web de varias páginas; recomendaciones, web de presentación.",
+      "Una landing page apenas se puede posicionar: el buscador necesita una página para cada servicio. Y la publicidad de un servicio concreto no se lleva a la portada, sino a una página que responda a lo que promete el anuncio.",
+      "Un esquema habitual que funciona es una web principal para el buscador y la confianza, más landing pages aparte para campañas y promociones.",
+      "La web de presentación y la landing page conviene hacerlas pensando en crecer, para poder ampliarlas después en lugar de rehacerlas desde cero.",
+      "Web de presentación: desde {price:29000} y cinco días; landing page: desde {price:59000} y 7–10 días; web corporativa: desde {price:120000} y diez días."
+    ]
+  },
   "pochemu-sajt-ne-prinosit-zayavki": {
     "title": "Por qué una web no trae solicitudes: qué revisa una auditoría comercial",
     "excerpt": "Dónde buscar la causa cuando hay visitas pero no llegan contactos: si las solicitudes llegan de verdad, si la publicidad trae a la gente adecuada, si la oferta se entiende, si se ven los precios y las pruebas, si es fácil contactar, y cómo lo revisa todo una auditoría comercial.",
