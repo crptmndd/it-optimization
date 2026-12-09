@@ -1,6 +1,6 @@
 import { getTranslations } from "next-intl/server";
 import { BRAND_NAME, LOCALE_OG, OG_IMAGE, type Locale } from "@/i18n/config";
-import { ACCREDITATION, PROFILES, SITE, orgFor } from "@/lib/constants";
+import { ACCREDITATION, BRAND_ALIASES, PROFILES, SITE, orgFor } from "@/lib/constants";
 import { getSiteUrl } from "@/lib/site-url";
 
 /**
@@ -25,11 +25,16 @@ export async function StructuredData({ locale }: { locale: Locale }) {
   const org = orgFor(locale);
   const accreditation = await getTranslations({ locale, namespace: "accreditation" });
 
+  const aliases = BRAND_ALIASES.filter((alias) => alias !== name);
+
   const organization = {
     "@context": "https://schema.org",
     "@type": "Organization",
     name,
+    alternateName: aliases,
     legalName: org.legalName,
+    description: meta("description"),
+    taxID: org.inn,
     url: siteUrl,
     logo: `${siteUrl}/LOGO.svg`,
     email: SITE.email,
@@ -62,6 +67,9 @@ export async function StructuredData({ locale }: { locale: Locale }) {
     "@context": "https://schema.org",
     "@type": "WebSite",
     name,
+    // Google берёт отсюда название сайта над ссылкой в выдаче; домен — запасной
+    // вариант, если имя ему не подойдёт.
+    alternateName: [...aliases, new URL(siteUrl).host],
     url: siteUrl,
     description: meta("description"),
     inLanguage: LOCALE_OG[locale].replace("_", "-"),
