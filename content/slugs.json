@@ -35,6 +35,10 @@
     "support": { "en": "website-support", "es": "soporte-web" }
   },
   "posts": {
+    "informacionnaya-bezopasnost-bez-otdela": {
+      "en": "information-security-without-a-department",
+      "es": "seguridad-informatica-sin-departamento-propio"
+    },
     "lending-ili-mnogostranichnyj-sajt": {
       "en": "landing-page-or-full-website",
       "es": "landing-page-o-web-completa"

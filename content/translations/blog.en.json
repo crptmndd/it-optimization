@@ -1,4 +1,125 @@
 {
+  "informacionnaya-bezopasnost-bez-otdela": {
+    "title": "Information security without your own department: where to start",
+    "excerpt": "What to protect first when there is no security specialist on staff: access and leavers, the second factor, backups, updates, email and people, a plan for an incident — and when it is time to call in specialists.",
+    "category": "Security",
+    "lead": "In a small company, security is usually handled by \"someone\": a system administrator between support requests, an accountant who holds all the passwords, or the director after something unpleasant happened to people they know. There is no dedicated person and most likely there won't be one. The good news is that most of the protection doesn't need a department: it rests on a few simple rules that can be introduced within a couple of months. Here we look at what to protect first, which measures give the most for little money, what to do if a break-in has already happened, and at what point you can't do without specialists.",
+    "metaTitle": "Information security without your own department",
+    "metaDescription": "How to protect a company with no security specialist on staff: access, the second factor, backups, updates, email, an incident plan and what an audit costs.",
+    "sections": [
+      {
+        "heading": "Why small companies get hacked too",
+        "body": [
+          "\"Who would need us?\" is the most common explanation for not dealing with security. But most attacks don't choose anyone in particular. Programs go through internet addresses one after another looking for open doors: an old version of a service, a simple password, remote desktop access with no protection.",
+          "Having found such a door, an attacker rarely looks into what you do. They encrypt the files and demand a ransom, send emails in your name or use your server for the next attack.",
+          "There is a second route too — through you to a larger client. A contractor often has access to someone else's system while being less protected than the client itself. That is why large customers increasingly ask about security before signing a contract."
+        ]
+      },
+      {
+        "heading": "First, understand what to protect",
+        "body": [
+          "Nobody manages to protect everything equally well. You start with a short list: what the company can't work without tomorrow and what outsiders must not see. Usually that is the business system, the client database, email, access to the bank, contracts and the website.",
+          "For each line you answer three questions: where it is kept, who has access to it, and what happens if it disappears for a week or ends up with competitors.",
+          "The list fits on one page, but after it you can see where time and money should go. It often turns up something unexpected: the most valuable thing is in a spreadsheet on one employee's personal laptop."
+        ]
+      },
+      {
+        "heading": "Access: the cheapest and most useful measure",
+        "body": [
+          "Many break-ins begin not with a clever program but with someone else's password. So the first job is to put in order who can log in and where.",
+          "Every employee should have their own account. A shared login \"for everyone\" is convenient right up to the day you need to find out who deleted an order or where the client database went.",
+          "People get as many rights as their work requires. A sales manager doesn't need administrator rights, and a contractor who set up the site six months ago doesn't need access at all.",
+          "Leavers are a separate story. The list of everything to switch off on the last working day is drawn up in advance: email, the business system, messengers, the cloud, remote access, passwords to shared services. A former employee's forgotten account can work for years without anyone knowing."
+        ]
+      },
+      {
+        "heading": "The second factor and a password manager",
+        "body": [
+          "The second factor is a code from an app or a confirmation on a phone, requested after the password. With it, a stolen password on its own gives almost nothing. Turn it on first where a loss would cost the most: email, the bank, the cloud, the business system, remote access, the control panels of the website and the domain.",
+          "Email comes first on this list for a reason: it is used to reset the passwords to almost every other service.",
+          "A password manager solves another problem. Nobody can remember thirty different long passwords, so people come up with one and use it everywhere. The program remembers them instead, and the team stops sending logins in chats and keeping them in a spreadsheet."
+        ]
+      },
+      {
+        "heading": "Backups that actually restore",
+        "body": [
+          "When files are encrypted, a backup is the only thing standing between an unpleasant day and the business coming to a halt. But a copy only helps if the same attacker couldn't reach it.",
+          "It is convenient to follow the old \"three, two, one\" rule: three copies of the data, on two different media, one of them outside the office and not permanently connected to the network. A copy on the next disk of the same server will be encrypted along with the original.",
+          "And the main thing: a backup is tested by restoring it. Once a quarter, take yesterday's archive, restore it on a separate machine and time it. That is the only way to find out that everything needed made it into the copy and that recovery takes three hours rather than three days."
+        ]
+      },
+      {
+        "heading": "Updates and forgotten services",
+        "body": [
+          "Discovered vulnerabilities are written about openly, and soon afterwards people start looking for them across the whole internet. An update closes the hole, but only if someone installs it.",
+          "The weakest spot is whatever has been forgotten: a test server, an old version of the site on a subdomain, a router nobody has touched since it was bought, a camera with its factory password. They aren't updated because nobody remembers them.",
+          "A simple inventory helps: what the company has that is reachable from the internet, who is responsible for it and when it was last updated. Anything nobody needs is switched off. A service that is switched off can't be hacked."
+        ]
+      },
+      {
+        "heading": "Email and people",
+        "body": [
+          "Deceiving a person is easier than breaking into a server. An email from a \"supplier\" with new bank details, a message from the \"director\" asking to pay an invoice urgently, a link to a fake login page — all of it counts on haste.",
+          "One rule closes off most of these stories: any change of bank details and any urgent payment is confirmed by voice, using a number you already had before, not the one given in the email.",
+          "Training works when it is short and about real cases. Half an hour once a quarter going through emails that were sent to you in particular is more useful than a two-hour lecture.",
+          "And nobody is punished for owning up. If someone clicked a link and said so at once, the company has time to put things right. If they kept quiet out of fear, the break-in will come to light a month later."
+        ]
+      },
+      {
+        "heading": "A plan for an incident",
+        "body": [
+          "Nobody thinks clearly on the day of a break-in, so decisions are made in advance and written down on one sheet. Who to call first, who has the right to disconnect a server, where the backups are, who talks to clients, the phone numbers of the hosting provider and the bank.",
+          "The first actions are almost always the same. Disconnect the infected computer from the network but don't switch it off: its memory holds traces that will later show how they got in. Change passwords from another, clean device. Warn the bank if payments are affected.",
+          "What you shouldn't do is restore from a backup straight over the compromised system. If you don't find out how they got in, they will come back the same way a week later.",
+          "Print the sheet: when the whole network is down, a file in a shared folder won't open."
+        ]
+      },
+      {
+        "heading": "What not to do",
+        "body": [
+          "Buy an expensive security system before access is in order. A lock on the door won't help if everyone has been given a key.",
+          "Install security tools with default settings and consider the matter closed. A system nobody has configured either lets too much through or gets in the way of work, and employees find a way around it.",
+          "Download ready-made policies from the internet. Nobody follows a document that describes somebody else's company, and in an inspection it is more likely to do harm.",
+          "Hand everything to one person who alone holds all the access. Their holiday, illness or resignation is an incident too."
+        ]
+      },
+      {
+        "heading": "When it is time to call in specialists",
+        "body": [
+          "You can put the basics in order yourselves. Help is needed when the company acquires several systems, remote employees and branches, when a large customer sends a security questionnaire, or when there is a lot of personal data and you have to answer for it before the law.",
+          "It usually starts with an audit: specialists check the network, servers, access, backups and how the work is organised, and hand over a list of risks in order of priority. It is there so that money goes on real holes rather than on whatever is advertised best.",
+          "Security tools are then introduced for the risks found, and gradually, so that they don't get in people's way.",
+          "Monitoring is added when downtime or a leak is expensive: someone has to notice a suspicious login at night and at weekends. A round-the-clock shift of its own is beyond a small company's means, so this work is more often outsourced."
+        ]
+      },
+      {
+        "heading": "What it costs and how long it takes",
+        "body": [
+          "Order in access, the second factor, tested backups and a one-page plan cost almost nothing but time. That is where the first weeks should go.",
+          "An information security audit of a company — from {price:150000} and from three weeks. With the external perimeter, email, organisational measures and a check of contractors — from {price:280000} and from five weeks.",
+          "Introducing security tools: workstations and servers, a firewall, email — from {price:200000} and from three weeks.",
+          "Documents and compliance with personal data requirements — from {price:80000} and from two weeks. Monitoring with alerts reviewed during working hours — from {price:60000/mo}, round-the-clock duty — from {price:240000/mo}."
+        ]
+      },
+      {
+        "heading": "A plan for the first thirty days",
+        "body": [
+          "Week one: list what the company can't work without, and turn on the second factor for email, the bank and the cloud.",
+          "Week two: go through the accounts. Remove former employees, past contractors and shared logins, and set up a password manager.",
+          "Week three: restore data from a backup on a separate machine and time it. Check that at least one copy is kept outside the office.",
+          "Week four: write down everything reachable from the internet, update what is needed and switch off what isn't. Write the incident plan, print it and go through it with the team."
+        ]
+      }
+    ],
+    "takeaways": [
+      "Small companies get hacked not because they were chosen but because programs look for open doors one after another. Sometimes a contractor is the route to a larger client.",
+      "Start with a one-page list: what the company can't work without, where it is kept and who has access.",
+      "The most protection for the least money comes from personal accounts with minimal rights, cutting off leavers on their last day, the second factor and a password manager.",
+      "A backup counts as working only if it has been restored recently and one copy is kept outside the office, not permanently connected to the network.",
+      "The incident plan is written in advance and printed. An infected computer is disconnected from the network but not switched off, and a change of bank details is always confirmed by voice.",
+      "A company security audit costs from {price:150000} and three weeks, security tools from {price:200000}, personal data documents from {price:80000}, monitoring from {price:60000/mo}."
+    ]
+  },
   "lending-ili-mnogostranichnyj-sajt": {
     "title": "Landing page, business card site or multi-page site: what to choose",
     "excerpt": "How the three formats differ, why the choice depends on where your clients will come from, when a business card site is enough, when you need a landing page and when there is no way around a multi-page website — and how to combine them.",

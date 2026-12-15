@@ -1,4 +1,125 @@
 {
+  "informacionnaya-bezopasnost-bez-otdela": {
+    "title": "Seguridad de la información sin departamento propio: por dónde empezar",
+    "excerpt": "Qué proteger primero cuando no hay un especialista en plantilla: accesos y bajas, segundo factor, copias de seguridad, actualizaciones, correo y personas, un plan para incidentes, y cuándo toca llamar a especialistas.",
+    "category": "Seguridad",
+    "lead": "En una empresa pequeña, de la seguridad suele ocuparse «alguien»: el administrador de sistemas entre incidencia e incidencia, la persona de contabilidad que tiene todas las contraseñas o la propia dirección después de un susto ajeno. No hay nadie dedicado a ello y lo más probable es que no lo haya. La buena noticia es que la mayor parte de la protección no necesita un departamento: se apoya en unas pocas reglas sencillas que se pueden implantar en un par de meses. Veamos qué proteger primero, qué medidas dan más por poco dinero, qué hacer si el ataque ya ha ocurrido y a partir de qué momento no se puede prescindir de especialistas.",
+    "metaTitle": "Seguridad de la información sin departamento propio",
+    "metaDescription": "Cómo proteger una empresa sin especialista en plantilla: accesos, segundo factor, copias de seguridad, actualizaciones, correo, plan de incidentes y precios.",
+    "sections": [
+      {
+        "heading": "Por qué también atacan a las empresas pequeñas",
+        "body": [
+          "«¿A quién le vamos a interesar?» es la explicación más habitual para no ocuparse de la seguridad. Pero la mayoría de los ataques no elige a nadie en concreto. Los programas recorren las direcciones de internet una tras otra buscando puertas abiertas: una versión antigua de un servicio, una contraseña sencilla, un escritorio remoto sin protección.",
+          "Cuando encuentra una puerta así, el atacante rara vez se pregunta a qué te dedicas. Cifra los archivos y pide un rescate, envía correos en tu nombre o usa tu servidor para el siguiente ataque.",
+          "Hay también un segundo camino: a través de ti, hacia un cliente más grande. Un proveedor suele tener acceso a un sistema ajeno y está menos protegido que el propio cliente. Por eso las grandes empresas preguntan cada vez más por la seguridad antes de firmar un contrato."
+        ]
+      },
+      {
+        "heading": "Primero, entender qué proteger",
+        "body": [
+          "Nadie consigue protegerlo todo igual de bien. Se empieza por una lista corta: sin qué no podría trabajar la empresa mañana y qué no debe ver nadie de fuera. Normalmente son el sistema de gestión, la base de clientes, el correo, el acceso al banco, los contratos y la web.",
+          "Para cada línea se responden tres preguntas: dónde está, quién tiene acceso y qué pasa si desaparece durante una semana o acaba en manos de la competencia.",
+          "La lista cabe en una página, pero después de hacerla queda claro en qué gastar tiempo y dinero. A menudo aparece algo inesperado: lo más valioso está en una hoja de cálculo en el portátil personal de una sola persona."
+        ]
+      },
+      {
+        "heading": "Accesos: la medida más barata y más útil",
+        "body": [
+          "Muchos ataques no empiezan con un programa ingenioso, sino con una contraseña ajena. Por eso lo primero es poner orden en quién puede entrar y adónde.",
+          "Cada persona del equipo debe tener su propia cuenta. Un acceso común «para todos» es cómodo justo hasta el día en que hay que averiguar quién borró un pedido o adónde fue a parar la base de clientes.",
+          "Se dan los permisos que el trabajo requiere y no más. Un comercial no necesita permisos de administrador, y un proveedor que configuró la web hace medio año no necesita ningún acceso.",
+          "Las bajas son un capítulo aparte. La lista de todo lo que hay que desactivar el último día de trabajo se prepara de antemano: correo, sistema de gestión, mensajería, nube, acceso remoto, contraseñas de servicios comunes. La cuenta olvidada de alguien que ya no está puede funcionar durante años sin que nadie lo sepa."
+        ]
+      },
+      {
+        "heading": "Segundo factor y gestor de contraseñas",
+        "body": [
+          "El segundo factor es un código de una aplicación o una confirmación en el móvil que se pide después de la contraseña. Con él, una contraseña robada por sí sola no sirve de casi nada. Actívalo primero donde más caro saldría perder el acceso: correo, banco, nube, sistema de gestión, acceso remoto, los paneles de la web y del dominio.",
+          "El correo no es el primero de la lista por casualidad: con él se recuperan las contraseñas de casi todos los demás servicios.",
+          "El gestor de contraseñas resuelve otro problema. Nadie puede recordar treinta contraseñas largas y distintas, así que se inventa una y se usa en todas partes. El programa las recuerda por ti, y el equipo deja de enviar accesos por chat y de guardarlos en una hoja de cálculo."
+        ]
+      },
+      {
+        "heading": "Copias de seguridad que de verdad se restauran",
+        "body": [
+          "Cuando los archivos están cifrados, la copia de seguridad es lo único que separa un mal día de la parada del negocio. Pero la copia solo ayuda si el mismo atacante no ha podido llegar hasta ella.",
+          "Es cómodo seguir la vieja regla del «tres, dos, uno»: tres ejemplares de los datos, en dos soportes distintos, y uno de ellos fuera de la oficina y sin conexión permanente a la red. Una copia en el disco de al lado del mismo servidor se cifrará junto con el original.",
+          "Y lo principal: la copia se comprueba restaurándola. Una vez al trimestre, toma el archivo de ayer, restáuralo en una máquina aparte y cronometra. Solo así se sabe que en la copia está todo lo necesario y que la recuperación lleva tres horas y no tres días."
+        ]
+      },
+      {
+        "heading": "Actualizaciones y servicios olvidados",
+        "body": [
+          "Las vulnerabilidades descubiertas se publican abiertamente, y poco después empiezan a buscarlas por todo internet. La actualización cierra el agujero, pero solo si alguien la instala.",
+          "El punto más débil es lo que se ha olvidado: un servidor de pruebas, una versión antigua de la web en un subdominio, un router que nadie ha tocado desde que se compró, una cámara con la contraseña de fábrica. No se actualizan porque nadie se acuerda de ellos.",
+          "Ayuda un inventario sencillo: qué tiene la empresa accesible desde internet, quién responde de ello y cuándo se actualizó por última vez. Lo que nadie necesita se apaga. Un servicio apagado no se puede atacar."
+        ]
+      },
+      {
+        "heading": "El correo y las personas",
+        "body": [
+          "Engañar a una persona es más fácil que entrar en un servidor. Un correo del «proveedor» con una cuenta bancaria nueva, un mensaje del «director» que pide pagar una factura con urgencia, un enlace a una página de acceso falsa: todo cuenta con las prisas.",
+          "Una sola regla evita la mayor parte de estas historias: cualquier cambio de cuenta bancaria y cualquier pago urgente se confirma de viva voz, llamando a un número que ya tenías antes, no al que aparece en el correo.",
+          "La formación funciona cuando es breve y habla de casos reales. Media hora al trimestre repasando correos que te han llegado a ti sirve más que una charla de dos horas.",
+          "Y a nadie se le castiga por reconocerlo. Si alguien pulsó un enlace y lo dijo enseguida, la empresa tiene tiempo de arreglarlo. Si se calló por miedo, el ataque se descubrirá al cabo de un mes."
+        ]
+      },
+      {
+        "heading": "Un plan para el incidente",
+        "body": [
+          "El día del ataque nadie piensa con claridad, así que las decisiones se toman de antemano y se anotan en una hoja. A quién llamar primero, quién puede desconectar un servidor, dónde están las copias, quién habla con los clientes, los teléfonos del hosting y del banco.",
+          "Los primeros pasos son casi siempre los mismos. Desconecta de la red el ordenador infectado, pero no lo apagues: en la memoria quedan huellas que después mostrarán cómo entraron. Cambia las contraseñas desde otro dispositivo limpio. Avisa al banco si hay pagos afectados.",
+          "Lo que no conviene es restaurar la copia directamente encima del sistema atacado. Si no se averigua cómo entraron, en una semana volverán por el mismo camino.",
+          "Imprime la hoja: cuando toda la red está caída, un archivo en la carpeta compartida no se abre."
+        ]
+      },
+      {
+        "heading": "Qué no conviene hacer",
+        "body": [
+          "Comprar un sistema de protección caro antes de ordenar los accesos. Una cerradura no sirve de nada si todo el mundo tiene llave.",
+          "Instalar herramientas de seguridad con los ajustes por defecto y dar el tema por cerrado. Un sistema que nadie ha configurado o deja pasar de más o estorba al trabajo, y el equipo encuentra la manera de esquivarlo.",
+          "Descargar normativas ya hechas de internet. Nadie cumple un documento que describe otra empresa, y en una inspección más bien perjudica.",
+          "Dejarlo todo en manos de una sola persona que es la única con los accesos. Sus vacaciones, una enfermedad o su marcha también son un incidente."
+        ]
+      },
+      {
+        "heading": "Cuándo toca llamar a especialistas",
+        "body": [
+          "Lo básico se puede ordenar con medios propios. La ayuda hace falta cuando la empresa suma varios sistemas, gente en remoto y sedes, cuando un cliente grande envía un cuestionario de seguridad o cuando hay muchos datos personales y hay que responder de ellos ante la ley.",
+          "Normalmente se empieza por una auditoría: los especialistas revisan la red, los servidores, los accesos, las copias y la forma de trabajar, y entregan una lista de riesgos por prioridad. Sirve para gastar el dinero en agujeros reales y no en lo que mejor se anuncia.",
+          "Las herramientas de protección se implantan para los riesgos encontrados y poco a poco, para que no estorben a la gente.",
+          "La monitorización se añade cuando una parada o una fuga salen caras: alguien tiene que detectar un acceso sospechoso de noche y en fin de semana. Un turno propio de 24 horas no está al alcance de una empresa pequeña, por eso este trabajo suele encargarse fuera."
+        ]
+      },
+      {
+        "heading": "Cuánto cuesta y cuánto dura",
+        "body": [
+          "Ordenar los accesos, activar el segundo factor, probar las copias y escribir un plan de una página no cuesta casi nada, salvo tiempo. En eso conviene invertir las primeras semanas.",
+          "Una auditoría de seguridad de la información de la empresa: desde {price:150000} y desde tres semanas. Con el perímetro externo, el correo, las medidas organizativas y la revisión de proveedores: desde {price:280000} y desde cinco semanas.",
+          "Implantar herramientas de protección —puestos de trabajo y servidores, cortafuegos, correo—: desde {price:200000} y desde tres semanas.",
+          "Documentación y cumplimiento en materia de datos personales: desde {price:80000} y desde dos semanas. Monitorización con revisión de alertas en horario laboral: desde {price:60000/mo}; guardia las 24 horas: desde {price:240000/mo}."
+        ]
+      },
+      {
+        "heading": "Un plan para los primeros treinta días",
+        "body": [
+          "Primera semana: haz la lista de aquello sin lo que la empresa no puede trabajar y activa el segundo factor en el correo, el banco y la nube.",
+          "Segunda semana: repasa las cuentas. Elimina las de antiguos empleados y proveedores y los accesos comunes, y pon en marcha un gestor de contraseñas.",
+          "Tercera semana: restaura los datos de una copia en una máquina aparte y cronometra. Comprueba que al menos un ejemplar se guarda fuera de la oficina.",
+          "Cuarta semana: anota todo lo que es accesible desde internet, actualiza lo necesario y apaga lo que sobra. Escribe el plan para incidentes, imprímelo y coméntalo con el equipo."
+        ]
+      }
+    ],
+    "takeaways": [
+      "A las empresas pequeñas no las atacan porque las hayan elegido, sino porque los programas buscan puertas abiertas una tras otra. A veces un proveedor es el camino hacia un cliente más grande.",
+      "Se empieza por una lista de una página: sin qué no puede trabajar la empresa, dónde está y quién tiene acceso.",
+      "Lo que más protege por menos dinero son las cuentas personales con los permisos mínimos, desactivar los accesos el último día de quien se va, el segundo factor y un gestor de contraseñas.",
+      "Una copia de seguridad solo cuenta si se ha restaurado hace poco y si un ejemplar se guarda fuera de la oficina, sin conexión permanente a la red.",
+      "El plan para incidentes se escribe de antemano y se imprime. El ordenador infectado se desconecta de la red, pero no se apaga, y un cambio de cuenta bancaria siempre se confirma de viva voz.",
+      "Auditoría de seguridad de la empresa: desde {price:150000} y tres semanas; herramientas de protección: desde {price:200000}; documentación de datos personales: desde {price:80000}; monitorización: desde {price:60000/mo}."
+    ]
+  },
   "lending-ili-mnogostranichnyj-sajt": {
     "title": "Landing page, web de presentación o web completa: qué elegir",
     "excerpt": "En qué se diferencian los tres formatos, por qué la elección depende de dónde vendrán tus clientes, cuándo basta una web de presentación, cuándo hace falta una landing page y cuándo no hay forma de evitar una web de varias páginas, y cómo combinarlos.",
