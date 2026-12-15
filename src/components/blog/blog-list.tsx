@@ -9,6 +9,7 @@ import { ContactSection } from "@/components/sections/contact-section";
 // Из types, а не из @/lib/blog: тот тянет за собой репозиторий с текстами
 // всех статей и их переводами, и всё это уехало бы в браузер.
 import { formatPostDate, type BlogPost } from "@/lib/blog/types";
+import { typographicNbsp } from "@/lib/utils";
 import { usePaths } from "@/i18n/use-paths";
 
 export function BlogList({ posts }: { posts: BlogPost[] }) {
@@ -71,7 +72,7 @@ export function BlogList({ posts }: { posts: BlogPost[] }) {
                     </div>
 
                     <h2 className="heading-subsection text-foreground mt-4">
-                      {post.title}
+                      {typographicNbsp(post.title)}
                     </h2>
                     <p className="body-base text-muted-foreground mt-3 flex-1">
                       {post.excerpt}

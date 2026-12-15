@@ -17,7 +17,7 @@ import { ServiceCard } from "@/components/sections/service-card";
 // Из types, а не из @/lib/blog: тот тянет за собой репозиторий с текстами
 // всех статей и их переводами, и всё это уехало бы в браузер.
 import { formatPostDate, type BlogPost } from "@/lib/blog/types";
-import { cn } from "@/lib/utils";
+import { cn, typographicNbsp } from "@/lib/utils";
 import { usePaths } from "@/i18n/use-paths";
 
 export function BlogArticle({
@@ -68,20 +68,26 @@ export function BlogArticle({
 
           <div className="mx-auto max-w-4xl">
             <Reveal>
-              <div className="text-muted-foreground flex items-center gap-3 text-sm">
+              <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
                 <span className="border-border bg-muted text-foreground rounded-full border px-3 py-1 text-xs font-medium tracking-[0.12em] uppercase">
                   {post.category}
                 </span>
-                <span>{formatPostDate(post.publishedAt, paths.locale)}</span>
-                <span className="text-border">•</span>
-                <span className="inline-flex items-center gap-1.5">
-                  <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-                  {t("readingTime", { minutes: post.readingTime })}
+                {/* Дата и время чтения — одна неразрывная группа: рядом с длинной
+                    рубрикой на телефоне каждая из них рвалась на две строки. */}
+                <span className="inline-flex items-center gap-3 whitespace-nowrap">
+                  <span>{formatPostDate(post.publishedAt, paths.locale)}</span>
+                  <span className="text-border">•</span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                    {t("readingTime", { minutes: post.readingTime })}
+                  </span>
                 </span>
               </div>
             </Reveal>
             <Reveal delay={0.05}>
-              <h1 className="heading-display heading-article mt-6">{post.title}</h1>
+              <h1 className="heading-display heading-article mt-6">
+                {typographicNbsp(post.title)}
+              </h1>
             </Reveal>
             <Reveal delay={0.1}>
               <p className="body-large text-muted-foreground mt-8">{post.lead}</p>
