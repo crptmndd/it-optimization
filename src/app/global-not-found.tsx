@@ -6,6 +6,7 @@ import {
 } from "@/components/error-pages/not-found-experience";
 import { CursorFollower } from "@/components/layout/cursor-follower";
 import { logoFor } from "@/components/layout/logo";
+import { SITE_ICONS, TabIcon } from "@/components/layout/tab-icon";
 import {
   BRAND_NAME,
   DEFAULT_LOCALE,
@@ -40,6 +41,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "404",
   robots: { index: false, follow: false },
+  icons: SITE_ICONS,
 };
 
 const script = `(function(){var m=/^\\/(${PREFIXED_LOCALES.join("|")})(\\/|$)/.exec(location.pathname);var l=m?m[1]:${JSON.stringify(DEFAULT_LOCALE)};document.documentElement.setAttribute("data-locale",l);document.documentElement.lang=l;})();`;
@@ -73,6 +75,7 @@ export default async function GlobalNotFound() {
   return (
     <html lang={DEFAULT_LOCALE} suppressHydrationWarning>
       <head>
+        <TabIcon />
         <script dangerouslySetInnerHTML={{ __html: script }} />
         <style dangerouslySetInnerHTML={{ __html: css }} />
       </head>

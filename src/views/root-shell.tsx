@@ -3,6 +3,7 @@ import { NextIntlClientProvider } from "next-intl";
 import { getMessages, getTranslations } from "next-intl/server";
 import { CursorFollower } from "@/components/layout/cursor-follower";
 import { LocaleRedirect } from "@/components/layout/locale-redirect";
+import { SITE_ICONS, TabIcon } from "@/components/layout/tab-icon";
 import { StructuredData } from "@/components/seo/structured-data";
 import {
   AUTO_DETECT_LOCALE,
@@ -90,22 +91,7 @@ export async function buildRootMetadata(locale: Locale): Promise<Metadata> {
       },
     },
     category: "technology",
-    icons: {
-      icon: [
-        {
-          url: "/favicon_black.svg",
-          type: "image/svg+xml",
-          media: "(prefers-color-scheme: light)",
-        },
-        {
-          url: "/favicon_white.svg",
-          type: "image/svg+xml",
-          media: "(prefers-color-scheme: dark)",
-        },
-      ],
-      shortcut: "/favicon_black.svg",
-      apple: "/favicon_black.svg",
-    },
+    icons: SITE_ICONS,
   };
 }
 
@@ -121,6 +107,7 @@ export async function RootShell({
   return (
     <html lang={LOCALE_HTML_LANG[locale]} suppressHydrationWarning>
       <head>
+        <TabIcon />
         {/* Только на русских страницах: они в корне, и именно сюда попадает
             посетитель, не выбиравший язык. На /en/ и /es/ он уже пришёл
             осознанно — либо по ссылке, либо этим же скриптом, и повторно
