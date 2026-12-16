@@ -8,6 +8,7 @@ import {
   type TaskAttachment,
 } from "@/api/tasks";
 import { Button, ErrorNote } from "@/components/ui";
+import { VoicePlayer } from "@/components/voice-player";
 import { cn } from "@/lib/cn";
 
 /**
@@ -15,6 +16,9 @@ import { cn } from "@/lib/cn";
  * поручением, но прикрепить можно и здесь — кнопкой, перетащив файл на блок или вставив
  * из буфера обмена (Ctrl+V в любом месте окна). Как и подзадачи, всё сохраняется сразу,
  * без кнопки «Сохранить» у окна.
+ *
+ * Голосовые стоят отдельно, плеером сразу над заметками: там их расшифровка. В «Файлы», их
+ * число и «Удалить все» они не входят.
  *
  * Удалить можно один файл, выбранные или все разом. Картинки показаны миниатюрами,
  * остальное — строкой со значком. Открываются по ссылке на API: файл отдаётся только
@@ -140,6 +144,11 @@ function DropHint() {
   );
 }
 
+/** «Голосовое 16.12.2026 14.05»: расширение человеку ничего не говорит. */
+function recordingLabel(item: TaskAttachment): string {
+  return item.fileName.replace(/\.(ogg|oga|opus|mp3|m4a)$/i, "");
+}
+
 /** Кружок выбора — того же вида, что у подзадач и строк задач. */
 function Tick({ on, className }: { on: boolean; className?: string }) {
   return (
@@ -232,7 +241,9 @@ export function AttachmentsPanel({
     if (items.length === 0) return;
     const question =
       items.length === 1
-        ? `Удалить «${items[0]!.fileName}»?`
+        ? items[0]!.audio
+          ? `Удалить «${recordingLabel(items[0]!)}»? Расшифровка в заметках останется, а переслушать будет нечего.`
+          : `Удалить «${items[0]!.fileName}»?`
         : `Удалить ${items.length} ${filesWord(items.length)}? Вернуть их будет нельзя.`;
     if (!confirm(question)) return;
     const ids = new Set(items.map((item) => item.id));
@@ -255,243 +266,266 @@ export function AttachmentsPanel({
   }
 
   useEffect(() => {
-    if (list) onCount?.(taskId, list.length);
+    if (list) onCount?.(taskId, list.filter((item) => !item.audio).length);
   }, [list, taskId, onCount]);
 
   if (failed) {
     return <ErrorNote>Не удалось загрузить файлы</ErrorNote>;
   }
 
-  const images = list?.filter((item) => item.image) ?? [];
-  const others = list?.filter((item) => !item.image) ?? [];
-  const all = list ?? [];
+  const all = list?.filter((item) => !item.audio) ?? [];
+  const recordings = list?.filter((item) => item.audio) ?? [];
+  const images = all.filter((item) => item.image);
+  const others = all.filter((item) => !item.image);
   const chosen = all.filter((item) => selected.has(item.id));
 
   return (
-    <div
-      ref={root}
-      {...drop.props}
-      className={cn(
-        "-m-2 scroll-m-4 rounded-xl p-2 transition",
-        drop.dragging && "bg-accent-soft ring-accent ring-2",
-      )}
-    >
-      <div className="flex min-h-8 items-center gap-2">
-        <h3 className="text-[15px] font-bold tracking-tight">Файлы</h3>
-        {all.length > 0 && (
-          <span className="text-muted-foreground text-[13px] font-semibold tabular-nums">
-            {all.length}
-          </span>
+    <>
+      <div
+        ref={root}
+        {...drop.props}
+        className={cn(
+          "-m-2 scroll-m-4 rounded-xl p-2 transition",
+          drop.dragging && "bg-accent-soft ring-accent ring-2",
         )}
-        {/* Один файл удаляет своя корзинка, выбирать там нечего. */}
-        {all.length > 1 && (
-          <div className="ml-auto flex items-center gap-1">
-            {selecting ? (
-              <>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() =>
-                    setSelected(
-                      chosen.length === all.length
-                        ? new Set()
-                        : new Set(all.map((item) => item.id)),
-                    )
-                  }
-                >
-                  {chosen.length === all.length ? "Снять все" : "Выбрать все"}
-                </Button>
-                <Button type="button" variant="ghost" size="sm" onClick={stopSelecting}>
-                  Отмена
-                </Button>
-              </>
-            ) : (
-              <>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setSelecting(true)}
-                >
-                  Выбрать
-                </Button>
-                <Button
-                  type="button"
-                  variant="danger"
-                  size="sm"
-                  onClick={() => void remove(all)}
-                >
-                  Удалить все
-                </Button>
-              </>
-            )}
-          </div>
-        )}
-      </div>
-
-      {images.length > 0 && (
-        <ul className="mt-2 flex flex-wrap gap-2">
-          {images.map((item) => {
-            const on = selected.has(item.id);
-            return (
-              <li key={item.id} className="group relative">
-                {selecting ? (
-                  <button
+      >
+        <div className="flex min-h-8 items-center gap-2">
+          <h3 className="text-[15px] font-bold tracking-tight">Файлы</h3>
+          {all.length > 0 && (
+            <span className="text-muted-foreground text-[13px] font-semibold tabular-nums">
+              {all.length}
+            </span>
+          )}
+          {/* Один файл удаляет своя корзинка, выбирать там нечего. */}
+          {all.length > 1 && (
+            <div className="ml-auto flex items-center gap-1">
+              {selecting ? (
+                <>
+                  <Button
                     type="button"
-                    aria-pressed={on}
-                    title={item.fileName}
-                    onClick={() => toggle(item.id)}
-                    className={cn(
-                      "block size-20 overflow-hidden rounded-lg border transition",
-                      on ? "border-accent ring-accent ring-2" : "border-border",
-                    )}
+                    variant="ghost"
+                    size="sm"
+                    onClick={() =>
+                      setSelected(
+                        chosen.length === all.length
+                          ? new Set()
+                          : new Set(all.map((item) => item.id)),
+                      )
+                    }
                   >
-                    <img
-                      src={apiUrl(item.url)}
-                      alt={item.fileName}
-                      loading="lazy"
-                      className={cn("size-full object-cover", on && "opacity-80")}
-                    />
-                    <Tick on={on} className="absolute top-1 left-1" />
-                  </button>
-                ) : (
-                  <>
-                    <a
-                      href={apiUrl(item.url)}
-                      target="_blank"
-                      rel="noreferrer"
+                    {chosen.length === all.length ? "Снять все" : "Выбрать все"}
+                  </Button>
+                  <Button type="button" variant="ghost" size="sm" onClick={stopSelecting}>
+                    Отмена
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setSelecting(true)}
+                  >
+                    Выбрать
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="danger"
+                    size="sm"
+                    onClick={() => void remove(all)}
+                  >
+                    Удалить все
+                  </Button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        {images.length > 0 && (
+          <ul className="mt-2 flex flex-wrap gap-2">
+            {images.map((item) => {
+              const on = selected.has(item.id);
+              return (
+                <li key={item.id} className="group relative">
+                  {selecting ? (
+                    <button
+                      type="button"
+                      aria-pressed={on}
                       title={item.fileName}
-                      className="border-border block size-20 overflow-hidden rounded-lg border"
+                      onClick={() => toggle(item.id)}
+                      className={cn(
+                        "block size-20 overflow-hidden rounded-lg border transition",
+                        on ? "border-accent ring-accent ring-2" : "border-border",
+                      )}
                     >
                       <img
                         src={apiUrl(item.url)}
                         alt={item.fileName}
                         loading="lazy"
-                        className="size-full object-cover"
+                        className={cn("size-full object-cover", on && "opacity-80")}
                       />
-                    </a>
-                    <button
-                      type="button"
-                      aria-label={`Удалить: ${item.fileName}`}
-                      title="Удалить"
-                      onClick={() => void remove([item])}
-                      className="bg-surface text-muted-foreground hover:text-danger absolute top-1 right-1 flex size-6 items-center justify-center rounded-md shadow transition group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:hover)]:opacity-0"
-                    >
-                      <Trash2 size={13} strokeWidth={2.25} />
+                      <Tick on={on} className="absolute top-1 left-1" />
                     </button>
-                  </>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
+                  ) : (
+                    <>
+                      <a
+                        href={apiUrl(item.url)}
+                        target="_blank"
+                        rel="noreferrer"
+                        title={item.fileName}
+                        className="border-border block size-20 overflow-hidden rounded-lg border"
+                      >
+                        <img
+                          src={apiUrl(item.url)}
+                          alt={item.fileName}
+                          loading="lazy"
+                          className="size-full object-cover"
+                        />
+                      </a>
+                      <button
+                        type="button"
+                        aria-label={`Удалить: ${item.fileName}`}
+                        title="Удалить"
+                        onClick={() => void remove([item])}
+                        className="bg-surface text-muted-foreground hover:text-danger absolute top-1 right-1 flex size-6 items-center justify-center rounded-md shadow transition group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:hover)]:opacity-0"
+                      >
+                        <Trash2 size={13} strokeWidth={2.25} />
+                      </button>
+                    </>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
 
-      {others.length > 0 && (
-        <ul className="mt-2 space-y-0.5">
-          {others.map((item) =>
-            selecting ? (
-              <li key={item.id}>
-                <button
-                  type="button"
-                  aria-pressed={selected.has(item.id)}
-                  onClick={() => toggle(item.id)}
-                  className="hover:bg-muted/60 -mx-1 flex min-h-9 w-[calc(100%+0.5rem)] items-center gap-2 rounded-lg px-1 text-left transition"
-                >
-                  <Tick on={selected.has(item.id)} />
-                  <span className="min-w-0 flex-1 truncate text-sm">{item.fileName}</span>
+        {others.length > 0 && (
+          <ul className="mt-2 space-y-0.5">
+            {others.map((item) =>
+              selecting ? (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    aria-pressed={selected.has(item.id)}
+                    onClick={() => toggle(item.id)}
+                    className="hover:bg-muted/60 -mx-1 flex min-h-9 w-[calc(100%+0.5rem)] items-center gap-2 rounded-lg px-1 text-left transition"
+                  >
+                    <Tick on={selected.has(item.id)} />
+                    <span className="min-w-0 flex-1 truncate text-sm">
+                      {item.fileName}
+                    </span>
+                    <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
+                      {sizeOf(item.size)}
+                    </span>
+                  </button>
+                </li>
+              ) : (
+                <li key={item.id} className="group flex min-h-9 items-center gap-2">
+                  <FileText size={16} className="text-muted-foreground shrink-0" />
+                  <a
+                    href={apiUrl(item.url)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="min-w-0 flex-1 truncate text-sm hover:underline"
+                  >
+                    {item.fileName}
+                  </a>
                   <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
                     {sizeOf(item.size)}
                   </span>
-                </button>
-              </li>
+                  <button
+                    type="button"
+                    aria-label={`Удалить: ${item.fileName}`}
+                    title="Удалить"
+                    onClick={() => void remove([item])}
+                    className="text-muted-foreground hover:bg-danger-soft hover:text-danger flex size-7 shrink-0 items-center justify-center rounded-lg transition group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:hover)]:opacity-0"
+                  >
+                    <Trash2 size={15} strokeWidth={2.25} />
+                  </button>
+                </li>
+              ),
+            )}
+          </ul>
+        )}
+
+        {selecting ? (
+          <div className="mt-2 flex flex-wrap items-center gap-3">
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              disabled={chosen.length === 0}
+              onClick={() => void remove(chosen)}
+              className="bg-danger-soft"
+            >
+              <Trash2 size={14} strokeWidth={2.25} />
+              {chosen.length > 0
+                ? `Удалить выбранные (${chosen.length})`
+                : "Удалить выбранные"}
+            </Button>
+            <span className="text-muted-foreground text-[13px]">
+              Отметьте файлы, которые удалить
+            </span>
+          </div>
+        ) : (
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => input.current?.click()}
+              disabled={list === null}
+            >
+              <Paperclip size={14} strokeWidth={2.25} />
+              Прикрепить файл
+            </Button>
+            {uploading > 0 ? (
+              <span className="text-muted-foreground text-[13px]">Загружаем…</span>
             ) : (
-              <li key={item.id} className="group flex min-h-9 items-center gap-2">
-                <FileText size={16} className="text-muted-foreground shrink-0" />
-                <a
-                  href={apiUrl(item.url)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="min-w-0 flex-1 truncate text-sm hover:underline"
-                >
-                  {item.fileName}
-                </a>
-                <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
-                  {sizeOf(item.size)}
-                </span>
-                <button
-                  type="button"
-                  aria-label={`Удалить: ${item.fileName}`}
-                  title="Удалить"
-                  onClick={() => void remove([item])}
-                  className="text-muted-foreground hover:bg-danger-soft hover:text-danger flex size-7 shrink-0 items-center justify-center rounded-lg transition group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:hover)]:opacity-0"
-                >
-                  <Trash2 size={15} strokeWidth={2.25} />
-                </button>
+              <DropHint />
+            )}
+            <input
+              ref={input}
+              type="file"
+              multiple
+              hidden
+              onChange={(event) => {
+                const files = [...(event.target.files ?? [])];
+                // Тот же файл можно выбрать снова, если первая попытка сорвалась.
+                event.target.value = "";
+                void add(files);
+              }}
+            />
+          </div>
+        )}
+
+        {error && (
+          <div className="mt-2">
+            <ErrorNote>{error}</ErrorNote>
+          </div>
+        )}
+      </div>
+      {recordings.length > 0 && (
+        <section className="mt-5">
+          <h3 className="text-[15px] font-bold tracking-tight">
+            {recordings.length === 1 ? "Голосовое" : "Голосовые"}
+          </h3>
+          <ul className="mt-2 space-y-2">
+            {recordings.map((item) => (
+              <li key={item.id}>
+                <VoicePlayer
+                  src={apiUrl(item.url)}
+                  label={recordingLabel(item)}
+                  onDelete={() => void remove([item])}
+                />
               </li>
-            ),
-          )}
-        </ul>
+            ))}
+          </ul>
+        </section>
       )}
-
-      {selecting ? (
-        <div className="mt-2 flex flex-wrap items-center gap-3">
-          <Button
-            type="button"
-            variant="danger"
-            size="sm"
-            disabled={chosen.length === 0}
-            onClick={() => void remove(chosen)}
-            className="bg-danger-soft"
-          >
-            <Trash2 size={14} strokeWidth={2.25} />
-            {chosen.length > 0
-              ? `Удалить выбранные (${chosen.length})`
-              : "Удалить выбранные"}
-          </Button>
-          <span className="text-muted-foreground text-[13px]">
-            Отметьте файлы, которые удалить
-          </span>
-        </div>
-      ) : (
-        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={() => input.current?.click()}
-            disabled={list === null}
-          >
-            <Paperclip size={14} strokeWidth={2.25} />
-            Прикрепить файл
-          </Button>
-          {uploading > 0 ? (
-            <span className="text-muted-foreground text-[13px]">Загружаем…</span>
-          ) : (
-            <DropHint />
-          )}
-          <input
-            ref={input}
-            type="file"
-            multiple
-            hidden
-            onChange={(event) => {
-              const files = [...(event.target.files ?? [])];
-              // Тот же файл можно выбрать снова, если первая попытка сорвалась.
-              event.target.value = "";
-              void add(files);
-            }}
-          />
-        </div>
-      )}
-
-      {error && (
-        <div className="mt-2">
-          <ErrorNote>{error}</ErrorNote>
-        </div>
-      )}
-    </div>
+    </>
   );
 }
 

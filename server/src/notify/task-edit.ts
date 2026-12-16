@@ -10,6 +10,7 @@ import { env } from "../env.js";
 import { hasPendingNotice } from "./intake/cards.js";
 import { loadPeople } from "./intake/parse.js";
 import { afterTaskUpdate } from "./after-update.js";
+import { ONLY_FILES } from "../crm/tasks/attachment-dto.js";
 import { editableNotes, editableText } from "./note-edit.js";
 import { countFiles, isPrivateChat, isVoiceNote } from "./notifications.js";
 import { askForInput } from "./pending.js";
@@ -290,7 +291,7 @@ async function filesMenu(
   selected: Set<string>,
 ): Promise<Menu | null> {
   const files = await prisma.taskAttachment.findMany({
-    where: { taskId },
+    where: { taskId, ...ONLY_FILES },
     orderBy: { createdAt: "asc" },
     select: { id: true, fileName: true, mimeType: true },
   });
@@ -479,7 +480,7 @@ export async function handleEdit(
     case "fx": {
       const selected = selectedKeys(message.reply_markup);
       const files = await prisma.taskAttachment.findMany({
-        where: { taskId: task.id },
+        where: { taskId: task.id, ...ONLY_FILES },
         select: { id: true },
       });
       const ids = files
@@ -507,7 +508,7 @@ export async function handleEdit(
     }
     case "fy": {
       const files = await prisma.taskAttachment.findMany({
-        where: { taskId: task.id },
+        where: { taskId: task.id, ...ONLY_FILES },
         select: { id: true },
       });
       if (files.length === 0) return noFiles("Файлов у задачи уже нет");

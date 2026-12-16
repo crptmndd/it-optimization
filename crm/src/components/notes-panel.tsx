@@ -1,3 +1,4 @@
+import { Pencil } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -28,6 +29,16 @@ export function noteProblem(text: string): string | null {
     : null;
 }
 
+/**
+ * Метка расшифровки в начале заметки. Править её незачем: «дословно» на «исправлено» сервер
+ * меняет сам, поэтому в поле правки её нет. Слова те же, что в `notify/notifications.ts`.
+ */
+const VOICE_MARK = /^\s*🎙 Голосом, (?:дословно|исправлено):\s*/u;
+
+function isTranscript(body: string): boolean {
+  return body.includes("🎙 Голосом, ");
+}
+
 export interface NotesHandle {
   /**
    * Добавить то, что вписано в поле, но не отправлено. Вызывается перед сохранением окна:
@@ -48,12 +59,15 @@ export function NotesPanel({
   ref,
   load,
   add,
+  edit,
   hint,
   savedWithForm,
 }: {
   ref?: Ref<NotesHandle>;
   load: () => Promise<Note[]>;
   add: (body: string) => Promise<Note>;
+  /** Есть только у задач: остальные заметки сервер править не даёт. */
+  edit?: (note: Note, body: string) => Promise<Note>;
   hint?: string;
   savedWithForm?: boolean;
 }) {
@@ -61,6 +75,7 @@ export function NotesPanel({
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
   /** Заметка в пути: «Сохранить» сразу за «Добавить заметку» не должно завести вторую. */
   const sending = useRef<Promise<boolean> | null>(null);
 
@@ -108,7 +123,41 @@ export function NotesPanel({
     return sending.current;
   }
 
-  useImperativeHandle(ref, () => ({ flush: submit }));
+  /** Правка заметки: своей кнопкой или вместе с окном. Тот же текст — просто закрыть поле. */
+  async function saveEdit(): Promise<boolean> {
+    if (!edit || !editing) return true;
+    const note = notes?.find((item) => item.id === editing.id);
+    const text = editing.text.trim();
+    if (!note || text === note.body.replace(VOICE_MARK, "").trim()) {
+      setEditing(null);
+      return true;
+    }
+    const problem = text ? noteProblem(text) : "Заметка не может быть пустой";
+    if (problem) {
+      setError(problem);
+      return false;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const saved = await edit(note, text);
+      setNotes(
+        (current) =>
+          current?.map((item) => (item.id === saved.id ? saved : item)) ?? null,
+      );
+      setEditing(null);
+      return true;
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : "Не удалось сохранить");
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  useImperativeHandle(ref, () => ({
+    flush: async () => (await saveEdit()) && (await submit()),
+  }));
 
   return (
     <NotesView
@@ -120,6 +169,11 @@ export function NotesPanel({
       error={error}
       hint={hint}
       savedWithForm={savedWithForm}
+      {...(edit && {
+        editing,
+        onEditingChange: setEditing,
+        onEditingSave: () => void saveEdit(),
+      })}
     />
   );
 }
@@ -138,6 +192,9 @@ export function NotesView({
   hint = "Пока пусто. Здесь удобно держать то, что не влезает в поля.",
   placeholder = "Что обсудили, о чём договорились",
   savedWithForm = false,
+  editing = null,
+  onEditingChange,
+  onEditingSave,
 }: {
   /** `null` — ещё загружаются. */
   notes: Note[] | null;
@@ -154,6 +211,10 @@ export function NotesView({
    * тогда нет, а ⌘Enter принадлежит форме.
    */
   savedWithForm?: boolean;
+  /** Какая заметка открыта на правку и что в ней сейчас набрано. */
+  editing?: { id: string; text: string } | null;
+  onEditingChange?: (editing: { id: string; text: string } | null) => void;
+  onEditingSave?: () => void;
 }) {
   /*
    * ⌘Enter здесь добавляет заметку и дальше не идёт: у окна вокруг он значит «сохранить
@@ -182,6 +243,10 @@ export function NotesView({
         <ul className="divide-border mt-1 divide-y">
           {notes.map((note) => {
             const author = memberLabel(note.author) || "Кто-то";
+            const open = editing?.id === note.id;
+            const editLabel = isTranscript(note.body)
+              ? "Исправить расшифровку"
+              : "Исправить";
             return (
               <li key={note.id} className="flex gap-2.5 py-2.5">
                 <PersonChip name={author} />
@@ -191,10 +256,36 @@ export function NotesView({
                     <span className="text-muted-foreground text-xs font-medium">
                       {formatDateTime(note.createdAt)}
                     </span>
+                    {onEditingChange && note.editable && !open && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onEditingChange({
+                            id: note.id,
+                            text: note.body.replace(VOICE_MARK, ""),
+                          })
+                        }
+                        className="text-muted-foreground hover:text-foreground ml-auto flex items-center gap-1 text-xs font-semibold transition"
+                      >
+                        <Pencil size={12} strokeWidth={2.5} />
+                        {editLabel}
+                      </button>
+                    )}
                   </p>
-                  <p className="mt-0.5 text-sm break-words whitespace-pre-wrap">
-                    {note.body}
-                  </p>
+                  {open ? (
+                    <NoteEditor
+                      text={editing.text}
+                      label={editLabel}
+                      saving={saving}
+                      onChange={(text) => onEditingChange?.({ id: note.id, text })}
+                      onSave={() => onEditingSave?.()}
+                      onCancel={() => onEditingChange?.(null)}
+                    />
+                  ) : (
+                    <p className="mt-0.5 text-sm break-words whitespace-pre-wrap">
+                      {note.body}
+                    </p>
+                  )}
                 </div>
               </li>
             );
@@ -231,6 +322,86 @@ export function NotesView({
             {saving ? "Сохраняем…" : "Добавить заметку"}
           </Button>
         )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Поле правки на месте заметки. Растёт по тексту: минутная расшифровка — это десяток строк,
+ * и читать её в окошке на две строки нельзя. Escape отменяет правку, а не закрывает окно
+ * вокруг, ⌘Enter сохраняет правку, а не окно.
+ */
+function NoteEditor({
+  text,
+  label,
+  saving,
+  onChange,
+  onSave,
+  onCancel,
+}: {
+  text: string;
+  label: string;
+  saving: boolean;
+  onChange: (text: string) => void;
+  onSave: () => void;
+  onCancel: () => void;
+}) {
+  const field = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const element = field.current;
+    if (!element) return;
+    element.focus();
+    element.setSelectionRange(element.value.length, element.value.length);
+  }, []);
+
+  useEffect(() => {
+    const element = field.current;
+    if (!element) return;
+    element.style.height = "auto";
+    element.style.height = `${element.scrollHeight}px`;
+  }, [text]);
+
+  function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      // Окно слушает Escape на документе, мимо React: до него событие доходить не должно.
+      event.nativeEvent.stopImmediatePropagation();
+      onCancel();
+    }
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!saving) onSave();
+    }
+  }
+
+  return (
+    <div className="mt-1.5">
+      <Textarea
+        ref={field}
+        value={text}
+        onChange={(event) => onChange(event.target.value)}
+        onKeyDown={onKeyDown}
+        rows={2}
+        aria-label={label}
+        className="resize-none overflow-hidden"
+      />
+      <div className="mt-2 flex gap-2">
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={onSave}
+          disabled={saving || !text.trim()}
+        >
+          {saving ? "Сохраняем…" : "Сохранить правку"}
+        </Button>
+        <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
+          Отмена
+        </Button>
       </div>
     </div>
   );

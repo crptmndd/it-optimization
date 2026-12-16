@@ -14,13 +14,13 @@ import {
   type ListKind,
 } from "./my-tasks.js";
 import { afterTaskUpdate, refreshReviews } from "./after-update.js";
-import { countFiles, isPrivateChat } from "./notifications.js";
+import { countFiles, countVoices, isPrivateChat } from "./notifications.js";
 import { askForInput } from "./pending.js";
 import { answerQuestion, recallQuestion } from "./questions.js";
 import { deadlinesList } from "./reminders.js";
 import { weeklyReport } from "./weekly.js";
 import { handleEdit } from "./task-edit.js";
-import { sendTaskFiles } from "./task-files.js";
+import { sendTaskFiles, sendTaskVoices } from "./task-files.js";
 import { sendTaskNotes } from "./task-notes.js";
 import {
   listKindOf,
@@ -251,8 +251,8 @@ export async function handleTaskAction(query: TgCallbackQuery, log: Log): Promis
     return;
   }
 
-  if (code === "show") {
-    await showFiles(query, presser, taskId, log);
+  if (code === "show" || code === "voice") {
+    await showMedia(query, presser, taskId, code === "voice" ? VOICES : FILES, log);
     return;
   }
 
@@ -367,18 +367,41 @@ async function showNotes(
 /** Кому сейчас уходят файлы какой задачи: второе нажатие, пока идёт первое, не дублирует альбом. */
 const sendingFiles = new Set<string>();
 
+interface MediaKind {
+  what: string;
+  none: string;
+  count: (taskId: string) => Promise<number>;
+  send: (
+    input: { taskId: string; title: string; chatId: string; replyTo?: number },
+    log: Log,
+  ) => Promise<unknown>;
+}
+const FILES: MediaKind = {
+  what: "файлы",
+  none: "Файлов у задачи уже нет",
+  count: countFiles,
+  send: sendTaskFiles,
+};
+const VOICES: MediaKind = {
+  what: "голосовое",
+  none: "Голосового у задачи уже нет",
+  count: countVoices,
+  send: sendTaskVoices,
+};
+
 /**
- * «🗂 Файлы»: скриншоты и документы задачи в чат. Только лично тому, кто нажал: в файлах
+ * «🗂 Файлы» и «🎙 Прослушать»: вложения задачи в чат. Только лично тому, кто нажал: в файлах
  * бывают данные клиентов, и в общем чате их увидели бы те, кому задача в CRM не видна. В
  * личке файлы приходят ответом на сообщение о задаче, из общего чата — отдельно.
  *
  * Загрузка идёт в фоне: несколько скриншотов через туннель — это секунды, и все это время
  * остальные кнопки человека ждали бы своей очереди.
  */
-async function showFiles(
+async function showMedia(
   query: TgCallbackQuery,
   presser: TeamUser,
   taskId: string,
+  media: typeof FILES,
   log: Log,
 ): Promise<void> {
   const message = query.message!;
@@ -398,11 +421,11 @@ async function showFiles(
     return;
   }
 
-  const count = await countFiles(owner.id);
+  const count = await media.count(owner.id);
   if (count === 0) {
     // Файлы удалили в CRM, а кнопка осталась: сообщение перерисуется уже без неё.
     await Promise.all([
-      answerCallback(query.id, "Файлов у задачи уже нет"),
+      answerCallback(query.id, media.none),
       refreshTaskMessage({
         chatId,
         messageId: message.message_id,
@@ -415,7 +438,7 @@ async function showFiles(
 
   const inPrivate = isPrivateChat(chatId);
   const target = inPrivate ? chatId : String(query.from.id);
-  const key = `${target}:${owner.id}`;
+  const key = `${media.what}:${target}:${owner.id}`;
   if (sendingFiles.has(key)) {
     await answerCallback(query.id, "Уже отправляю");
     return;
@@ -423,17 +446,22 @@ async function showFiles(
   sendingFiles.add(key);
   await answerCallback(
     query.id,
-    inPrivate ? "Отправляю файлы…" : "Файлы придут вам в личные сообщения с ботом",
+    inPrivate
+      ? `Отправляю ${media.what}…`
+      : `Отправляю ${media.what} вам в личные сообщения с ботом`,
   );
-  void sendTaskFiles(
-    {
-      taskId: owner.id,
-      title: owner.title,
-      chatId: target,
-      replyTo: inPrivate ? message.message_id : undefined,
-    },
-    log,
-  )
-    .catch((cause: unknown) => log.warn({ err: cause }, "файлы задачи не отправлены"))
+  void media
+    .send(
+      {
+        taskId: owner.id,
+        title: owner.title,
+        chatId: target,
+        replyTo: inPrivate ? message.message_id : undefined,
+      },
+      log,
+    )
+    .catch((cause: unknown) =>
+      log.warn({ err: cause, what: media.what }, "вложения задачи не отправлены"),
+    )
     .finally(() => sendingFiles.delete(key));
 }

@@ -1,4 +1,5 @@
-import { isAdmin, type Viewer } from "../crm/access.js";
+import type { Viewer } from "../crm/access.js";
+import { editableBy } from "../crm/notes.js";
 import { prisma } from "../db.js";
 import { VOICE_NOTE_FIXED_MARK, VOICE_NOTE_MARK } from "./notifications.js";
 
@@ -8,14 +9,9 @@ import { VOICE_NOTE_FIXED_MARK, VOICE_NOTE_MARK } from "./notifications.js";
  * а «Описание» умело только дописать новую заметку рядом с неверной.
  */
 
-/** Править можно своё, а админу — любое: то же правило, что у карточки задачи. */
 export function editableNotes(taskId: string, viewer: Viewer) {
   return prisma.note.findMany({
-    where: {
-      entity: "task",
-      entityId: taskId,
-      ...(isAdmin(viewer) ? {} : { authorId: viewer.id }),
-    },
+    where: { entity: "task", entityId: taskId, ...editableBy(viewer) },
     orderBy: { createdAt: "desc" },
     take: 20,
     select: {
@@ -38,6 +34,15 @@ export function editableText(body: string): string {
 /** Исправленное — уже не «дословно». */
 function marked(text: string): string {
   return text.replaceAll(VOICE_NOTE_MARK, VOICE_NOTE_FIXED_MARK);
+}
+
+/**
+ * Новый текст заметки целиком — из бота или из окна задачи в CRM. Метку голосового человек
+ * может прислать, стереть или не увидеть вовсе, поэтому ставится она здесь.
+ */
+export function rewritten(body: string, text: string): string {
+  const clean = text.replace(LEADING_MARK, "").trim();
+  return LEADING_MARK.test(body) ? `${VOICE_NOTE_FIXED_MARK} ${clean}` : marked(clean);
 }
 
 const ARROW = /\s*(?:[-=—–]\s?>|→)\s*/u;
@@ -106,13 +111,7 @@ export type Correction =
 /** Ответ человека → новый текст заметки. */
 export function correct(body: string, reply: string): Correction {
   const pairs = pairsOf(reply, body);
-  if (!pairs) {
-    const text = reply.replace(LEADING_MARK, "").trim();
-    return {
-      kind: "full",
-      body: LEADING_MARK.test(body) ? `${VOICE_NOTE_FIXED_MARK} ${text}` : marked(text),
-    };
-  }
+  if (!pairs) return { kind: "full", body: rewritten(body, reply) };
 
   // Метка голосового — не слова человека: пара «голосом → …» её не трогает.
   const marks = body.match(MARK) ?? [];

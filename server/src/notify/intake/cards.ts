@@ -15,7 +15,7 @@ import { isClosed, reachableTask } from "../../crm/tasks/service.js";
 import { prisma } from "../../db.js";
 import { env } from "../../env.js";
 import {
-  countFiles,
+  mediaOf,
   notesBehindButton,
   notesOf,
   notifyTask,
@@ -128,8 +128,8 @@ export async function renderCard(
   // В уведомлении проекта нет по шаблону владельца, а здесь он нужен: автор проверяет,
   // куда модель положила задачу.
   if (task.project) lines.push(`📁 Проект: ${escapeHtml(task.project.title)}`);
-  const files = await countFiles(task.parentId ?? task.id);
-  lines.push(...taskTail(files, task.subtasks));
+  const media = await mediaOf(task.parentId ?? task.id);
+  lines.push(...taskTail(media.files, task.subtasks));
   if (extras.length > 0) lines.push("", ...extras);
 
   // Не «↩️»: эта стрелка теперь у «Вернуть в работу», а «Отменить» удаляет задачу.
@@ -168,7 +168,7 @@ export async function renderCard(
   const keyboard: Keyboard = [
     ...taskActionRows({
       ...task,
-      files,
+      ...media,
       notes: notesBehindButton(notes, env.TIMEZONE),
     }),
     [{ text: "👤 Исполнители", callback_data: `p:${task.id}` }, cancel],

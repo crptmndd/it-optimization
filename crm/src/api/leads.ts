@@ -54,6 +54,8 @@ export interface Note {
   body: string;
   author: { id: string; name: string | null; email: string } | null;
   createdAt: string;
+  /** Можно ли исправить текст: решает сервер, и только у заметок задач. */
+  editable?: boolean;
 }
 
 export interface LeadInput {

@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import type { TaskAttachment } from "@prisma/client";
+import { ONLY_AUDIO, ONLY_FILES } from "../crm/tasks/attachment-dto.js";
 import { attachmentPath } from "../crm/tasks/attachments.js";
 import { prisma } from "../db.js";
 import {
@@ -90,7 +91,7 @@ export async function sendTaskFiles(
   log: Log,
 ): Promise<{ sent: number; failed: string[] }> {
   const rows = await prisma.taskAttachment.findMany({
-    where: { taskId: input.taskId },
+    where: { taskId: input.taskId, ...ONLY_FILES },
     orderBy: { createdAt: "asc" },
   });
   const failed: string[] = [];
@@ -143,13 +144,73 @@ export async function sendTaskFiles(
     }
   }
 
-  if (failed.length > 0) {
-    await postMessage(
-      input.chatId,
-      `⚠️ Не отправились: ${failed.map((name) => `«${escapeHtml(name)}»`).join(", ")}. Они есть в карточке задачи в CRM.`,
-    ).catch((cause: unknown) =>
-      log.warn({ err: cause }, "список неотправленных не ушёл"),
-    );
-  }
+  await reportFailed(input.chatId, failed, log);
   return { sent, failed };
+}
+
+/**
+ * Длина записи в Ogg Opus: последняя страница несёт номер последнего отсчёта, а их всегда
+ * 48 000 в секунду. Не Ogg или битый файл — без длины, телеграм разберётся сам.
+ */
+export function oggSeconds(bytes: Buffer): number | undefined {
+  const page = bytes.lastIndexOf("OggS");
+  if (page < 0 || page + 14 > bytes.length) return undefined;
+  const samples = bytes.readBigUInt64LE(page + 6);
+  const seconds = Math.round(Number(samples) / 48_000);
+  return seconds > 0 && seconds < 24 * 60 * 60 ? seconds : undefined;
+}
+
+/** Голосовым телеграм показывает только Ogg, mp3 и m4a он играет как музыку. */
+function soundKind(mimeType: string): OutgoingMedia["kind"] {
+  if (mimeType === "audio/ogg") return "voice";
+  return ["audio/mpeg", "audio/mp4", "audio/x-m4a"].includes(mimeType)
+    ? "audio"
+    : "document";
+}
+
+/**
+ * «🎙 Прослушать»: голосовые задачи в чат, по одному, от старых к новым. Телеграм отвергает
+ * голосовое, если человек запретил их у себя в настройках: тогда оно уходит файлом.
+ */
+export async function sendTaskVoices(
+  input: { taskId: string; title: string; chatId: string; replyTo?: number },
+  log: Log,
+): Promise<void> {
+  const rows = await prisma.taskAttachment.findMany({
+    where: { taskId: input.taskId, ...ONLY_AUDIO },
+    orderBy: { createdAt: "asc" },
+  });
+  const failed: string[] = [];
+  let caption: string | undefined = `🎙 <b>${escapeHtml(input.title)}</b>`;
+
+  for (const row of rows) {
+    const [loaded] = await load([row], () => soundKind(row.mimeType), failed);
+    if (!loaded) continue;
+    const { item } = loaded;
+    if (item.kind === "voice") item.duration = oggSeconds(item.bytes);
+    const options = { caption, replyTo: input.replyTo };
+    try {
+      await sendMedia(input.chatId, [item], options);
+    } catch (cause) {
+      if (!(cause instanceof TelegramError)) throw cause;
+      log.warn({ err: cause }, "голосовое не принято, отправляю файлом");
+      try {
+        await sendMedia(input.chatId, [{ ...item, kind: "document" }], options);
+      } catch (single) {
+        log.warn({ err: single }, "голосовое не отправлено в телеграм");
+        failed.push(row.fileName);
+        continue;
+      }
+    }
+    caption = undefined;
+  }
+  await reportFailed(input.chatId, failed, log);
+}
+
+async function reportFailed(chatId: string, failed: string[], log: Log): Promise<void> {
+  if (failed.length === 0) return;
+  await postMessage(
+    chatId,
+    `⚠️ Не отправились: ${failed.map((name) => `«${escapeHtml(name)}»`).join(", ")}. Они есть в карточке задачи в CRM.`,
+  ).catch((cause: unknown) => log.warn({ err: cause }, "список неотправленных не ушёл"));
 }

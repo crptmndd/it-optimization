@@ -28,7 +28,7 @@ import {
   type Log,
 } from "./cards.js";
 import { answerQuestion, rememberQuestion } from "../questions.js";
-import { attachFiles, filesOf } from "./files.js";
+import { attachFiles, filesOf, recordingOf, type IncomingFile } from "./files.js";
 import { handleTaskReply } from "./reply.js";
 import {
   fallbackTask,
@@ -279,10 +279,9 @@ function attachmentsOf(message: TgMessage): string[] {
 
 class AudioTooLong extends Error {}
 
-async function transcribeFile(file: TgFile, context: IntakeContext): Promise<string> {
+async function downloadVoice(file: TgFile): Promise<Buffer> {
   if (file.file_size && file.file_size > MAX_AUDIO_BYTES) throw new AudioTooLong();
-  const bytes = await downloadFile(file.file_id, MAX_AUDIO_BYTES);
-  return transcribe(bytes, file.mime_type ?? "audio/ogg", speechHint(context));
+  return downloadFile(file.file_id, MAX_AUDIO_BYTES);
 }
 
 /**
@@ -301,6 +300,8 @@ async function sourceOf(
   said: Said;
   /** Расшифровки голосовых дословно: они ложатся в заметку задачи. */
   voice: string;
+  /** Сами голосовые: они ложатся в задачу рядом с расшифровкой. */
+  recordings: IncomingFile[];
   problem: string | null;
 }> {
   const blocks: string[] = [];
@@ -309,6 +310,7 @@ async function sourceOf(
   const own: string[] = [];
   const all: string[] = [];
   const voices: string[] = [];
+  const recordings: IncomingFile[] = [];
   const problems: string[] = [];
   let words = false;
 
@@ -334,8 +336,14 @@ async function sourceOf(
 
     const audio = message.voice ?? message.audio;
     if (audio) {
+      let bytes: Buffer | undefined;
       try {
-        const transcript = await transcribeFile(audio, context);
+        bytes = await downloadVoice(audio);
+        const transcript = await transcribe(
+          bytes,
+          audio.mime_type ?? "audio/ogg",
+          speechHint(context),
+        );
         if (transcript) {
           parts.push(`(голосом) ${transcript}`);
           spoken.push(transcript);
@@ -350,6 +358,10 @@ async function sourceOf(
           problems.push("Не смог расшифровать голосовое.");
         }
       }
+      // И нерасшифрованное тоже: если задача всё же поставлена по тексту рядом, запись —
+      // единственное, что осталось от сказанного.
+      const recording = recordingOf(message, bytes);
+      if (recording) recordings.push(recording);
     }
     if (message.video_note) problems.push("Кружки не разбираю: запишите голосовое.");
 
@@ -376,6 +388,7 @@ async function sourceOf(
       own: own.join("\n").slice(0, MAX_SOURCE),
     },
     voice: voices.join("\n\n"),
+    recordings,
     problem: problems[0] ?? null,
   };
 }
@@ -548,6 +561,8 @@ async function processBundle(bundle: Bundle, log: Log): Promise<void> {
       return;
     }
 
+    /** Куда голосовое уже легло: у двух подзадач одной задачи оно одно, в окне родителя. */
+    const heard = new Set<string>();
     for (const [index, plan] of plans.entries()) {
       const outcome = await createFromPlan(author, plan, log);
       if (!outcome.ok) {
@@ -557,19 +572,20 @@ async function processBundle(bundle: Bundle, log: Log): Promise<void> {
         continue;
       }
       const extras = [...outcome.warnings];
+      // У подзадачи своего окна нет, её файлы и голосовое видны в окне родителя.
+      const target = plan.parentId ?? outcome.taskId;
+      const attach: IncomingFile[] = [];
       if (index === 0) {
         if (degraded) extras.push(`⚠️ ${degraded}`);
         if (source.problem) extras.push(`⚠️ ${source.problem}`);
-        // Файлы — к первой задаче: в пачке почти всегда одна. У подзадачи своего окна нет,
-        // и её файлы видны в окне родителя.
-        const files = await attachFiles(
-          plan.parentId ?? outcome.taskId,
-          filesOf(messages, identity?.id ?? null),
-          author.viewer.id,
-          log,
-        );
-        extras.push(...files.problems.map((problem) => `⚠️ ${problem}`));
+        // Файлы — к первой задаче: в пачке почти всегда одна.
+        attach.push(...filesOf(messages, identity?.id ?? null));
       }
+      // А голосовое — к каждой: в заметке каждой стоит вся расшифровка.
+      if (!heard.has(target)) attach.push(...source.recordings);
+      heard.add(target);
+      const files = await attachFiles(target, attach, author.viewer.id, log);
+      extras.push(...files.problems.map((problem) => `⚠️ ${problem}`));
       const task = await loadCardTask(outcome.taskId);
       if (!task) continue;
       // Никого не назвали или назвали не того — сразу список людей, а не кнопка к нему.
@@ -617,6 +633,7 @@ async function processReply(
         source: source.text,
         plain: source.plain,
         files,
+        recordings: source.recordings,
         context,
         chatId: bundle.chatId,
         replyTo: anchor.message_id,
@@ -638,8 +655,8 @@ async function processReply(
 /**
  * Расшифровка голосового — в заметку задачи дословно. Модель пересказывает, а пересказ
  * теряет конкретику: из голосового про Threads вышла «социальная сеть», а «изучить
- * возможность» стало «создать». Голосовое в CRM не переслушать, так что расшифровка —
- * единственная запись того, что сказано. Если, кроме голоса, ничего не было, пересказ
+ * возможность» стало «создать». Само голосовое лежит рядом, но читают и ищут по тексту,
+ * поэтому в заметке — сказанное, а не пересказ. Если, кроме голоса, ничего не было, пересказ
  * модели не нужен: всё есть в расшифровке. Если был и текст, остаются оба. Подзадаче
  * заметка уходит к родителю, как и раньше.
  */

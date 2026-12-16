@@ -40,12 +40,32 @@ fi
 
 echo "[$(date +%FT%T)] готово, $(numfmt --to=iec "$SIZE")"
 
-# Картинки кейсов живут в томе, а не в базе — без них дамп неполон.
+# Картинки кейсов живут в томе, а не в базе — без них дамп неполон. Голосовых здесь нет, они
+# ниже: каждый архив полный, и две недели архивов хранили бы каждую запись пятнадцать раз.
 UPLOADS="$DIR/uploads_$STAMP.tar.gz"
-$COMPOSE exec -T api tar -czf - -C /app/uploads . > "$UPLOADS" 2>/dev/null || {
+$COMPOSE exec -T api tar -czf - --exclude='./attachments/*.ogg' -C /app/uploads . \
+  > "$UPLOADS" 2>/dev/null || {
   echo "предупреждение: не удалось забэкапить картинки" >&2
   rm -f "$UPLOADS"
 }
+
+# Голосовые задач — одним свежим архивом. Они не меняются, только добавляются, а их
+# расшифровка лежит в базе, поэтому история по дням не нужна. Прежний архив удаляется, лишь
+# когда новый готов. Без gzip: звук уже сжат.
+VOICE="$DIR/voice_$STAMP.tar"
+if $COMPOSE exec -T api sh -c \
+  'cd /app/uploads && mkdir -p attachments && find attachments -name "*.ogg" > /tmp/voice.list && { [ ! -s /tmp/voice.list ] || tar -cf - -T /tmp/voice.list; }' \
+  > "$VOICE" 2>/dev/null; then
+  # Пустой файл — голосовых пока нет: прежний архив, если он есть, не трогаем.
+  if [ -s "$VOICE" ]; then
+    find "$DIR" -name 'voice_*.tar' ! -name "$(basename "$VOICE")" -delete
+  else
+    rm -f "$VOICE"
+  fi
+else
+  echo "предупреждение: не удалось забэкапить голосовые" >&2
+  rm -f "$VOICE"
+fi
 
 echo "[$(date +%FT%T)] чищу дампы старше $KEEP_DAYS дней"
 find "$DIR" -name 'itopt_*.sql.gz' -mtime +$KEEP_DAYS -delete

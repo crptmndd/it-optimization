@@ -21,6 +21,8 @@ export interface NoteDto {
   body: string;
   author: { id: string; name: string | null; email: string } | null;
   createdAt: string;
+  /** Можно ли этому человеку исправить текст. Правят только заметки задач. */
+  editable: boolean;
 }
 
 type NoteWithAuthor = Note & { author: Pick<User, "id" | "name" | "email"> | null };
@@ -28,11 +30,19 @@ type NoteWithAuthor = Note & { author: Pick<User, "id" | "name" | "email"> | nul
 const AUTHOR_SELECT = { select: { id: true, name: true, email: true } } as const;
 
 /**
+ * Чьи заметки человек может исправить: свои, а админ — любые. Одно правило на CRM и на
+ * «Исправить расшифровку» в боте.
+ */
+export function editableBy(viewer: Pick<Viewer, "id" | "role">): Prisma.NoteWhereInput {
+  return isAdmin(viewer) ? {} : { authorId: viewer.id };
+}
+
+/**
  * Почта автора только админу: сотруднику список почт закрыт и в `GET /team`, и заметки не
  * должны быть обходным путём к нему. Пустая строка, а не отсутствие поля: тип один, а
  * автор без имени покажется экраном как «Кто-то».
  */
-function toNoteDto(note: NoteWithAuthor, showEmail: boolean): NoteDto {
+function toNoteDto(note: NoteWithAuthor, showEmail: boolean, editable: boolean): NoteDto {
   return {
     id: note.id,
     body: note.body,
@@ -44,6 +54,7 @@ function toNoteDto(note: NoteWithAuthor, showEmail: boolean): NoteDto {
         }
       : null,
     createdAt: note.createdAt.toISOString(),
+    editable,
   };
 }
 
@@ -102,14 +113,17 @@ export async function briefNotes(
 export async function listNotes(
   entity: NoteEntity,
   entityId: string,
-  viewer: Pick<Viewer, "role">,
+  viewer: Pick<Viewer, "id" | "role">,
 ): Promise<NoteDto[]> {
   const notes = await prisma.note.findMany({
     where: { entity, entityId },
     orderBy: { createdAt: "asc" },
     include: { author: AUTHOR_SELECT },
   });
-  return notes.map((note) => toNoteDto(note, isAdmin(viewer)));
+  const admin = isAdmin(viewer);
+  return notes.map((note) =>
+    toNoteDto(note, admin, entity === "task" && (admin || note.authorId === viewer.id)),
+  );
 }
 
 /**
@@ -128,7 +142,7 @@ export async function createNote(
     include: { author: AUTHOR_SELECT },
   });
   // Автор только что написанной заметки — сам вызывающий, почта здесь его собственная.
-  return toNoteDto(note, true);
+  return toNoteDto(note, true, entity === "task");
 }
 
 /** Заметки уходят вместе с записью: висеть в базе без владельца им незачем. */

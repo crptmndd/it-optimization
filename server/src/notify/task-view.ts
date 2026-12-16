@@ -5,7 +5,7 @@ import { env } from "../env.js";
 import { loadCardTask, renderCard } from "./intake/cards.js";
 import type { ListKind } from "./my-tasks.js";
 import {
-  countFiles,
+  mediaOf,
   notesBehindButton,
   notesOf,
   taskKeyboard,
@@ -55,12 +55,12 @@ export async function renderTask(
   if (options.project && task.project) {
     lines.push(`📁 Проект: ${escapeHtml(task.project.title)}`);
   }
-  const files = await countFiles(task.parent?.id ?? task.id);
-  lines.push(...taskTail(files, task.subtasks));
+  const media = await mediaOf(task.parent?.id ?? task.id);
+  lines.push(...taskTail(media.files, task.subtasks));
   if (options.footer) lines.push("", options.footer);
   const keyboard = taskKeyboard({
     ...task,
-    files,
+    ...media,
     notes: notesBehindButton(notes, env.TIMEZONE),
   });
   if (options.back) withBack(keyboard, options.back);

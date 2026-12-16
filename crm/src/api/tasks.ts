@@ -91,6 +91,8 @@ export interface TaskAttachment {
   url: string;
   /** Картинка, которую можно показать миниатюрой. */
   image: boolean;
+  /** Голосовое или другой звук. Нестрого: на старом API поля нет. */
+  audio?: boolean;
 }
 
 export interface TaskDetail extends Task {
@@ -237,6 +239,22 @@ export async function deleteTask(id: string): Promise<void> {
 /** Порядок колонки целиком: частично применённая перестановка выглядит как потеря. */
 export async function reorderTasks(columnId: string, ids: string[]): Promise<void> {
   await api.put<void>("/tasks/reorder", { columnId, ids });
+}
+
+/**
+ * Исправить заметку. `was` — текст, который был на экране: если его успели поправить в
+ * другом месте, сервер откажет, а не затрёт чужую правку.
+ */
+export async function editTaskNote(
+  taskId: string,
+  note: Note,
+  body: string,
+): Promise<Note> {
+  const { note: saved } = await api.patch<{ note: Note }>(
+    `/tasks/${taskId}/notes/${note.id}`,
+    { body, was: note.body },
+  );
+  return saved;
 }
 
 export async function addTaskNote(taskId: string, body: string): Promise<Note> {

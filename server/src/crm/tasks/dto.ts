@@ -3,7 +3,7 @@ import { z } from "zod";
 import { optionalDate, optionalText, optionalUuid, requiredTitle } from "../fields.js";
 import { NOTE_MAX_LENGTH } from "../notes.js";
 import { MAX_DEVELOPERS } from "../people.js";
-import { toAttachmentDto, type AttachmentDto } from "./attachment-dto.js";
+import { ONLY_FILES, toAttachmentDto, type AttachmentDto } from "./attachment-dto.js";
 
 export const TASK_STATUSES = [
   "backlog",
@@ -166,7 +166,7 @@ export interface TaskDto {
   parentId: string | null;
   /** Прогресс «2 из 5» для карточки и строки списка. Удалённые не считаются. */
   subtasks: { total: number; done: number };
-  /** Сколько файлов прикреплено. У подзадачи ноль: её файлы лежат у родителя. */
+  /** Сколько файлов, без голосовых. У подзадачи ноль: её файлы лежат у родителя. */
   files: number;
   developers: string[];
   dueAt: string | null;
@@ -246,7 +246,7 @@ export const TASK_RELATIONS = {
   parent: { select: { id: true, title: true } },
   subtasks: { where: { deletedAt: null }, select: { status: true } },
   /** «Файлов: 2» на карточке: считается в том же запросе, без второго похода в базу. */
-  _count: { select: { attachments: true } },
+  _count: { select: { attachments: { where: ONLY_FILES } } },
 } as const;
 
 /** Второй ключ: при равном времени порядок строк менялся бы от запроса к запросу. */

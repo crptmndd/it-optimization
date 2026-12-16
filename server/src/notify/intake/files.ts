@@ -3,12 +3,14 @@ import { MAX_ATTACHMENTS, saveAttachment } from "../../crm/tasks/attachments.js"
 import { prisma } from "../../db.js";
 import { env } from "../../env.js";
 import { downloadFile, type TgFile, type TgMessage } from "../telegram.js";
+import { formatDate, zonedNow } from "../zone.js";
 import type { Log } from "./cards.js";
 
 /**
  * Файлы из сообщений в задачу: скриншот бага, документ от клиента, короткое видео. Без
  * этого бот писал «[фото]», а сам скриншот оставался в переписке, и исполнитель искал
- * его по чатам. Голосовые не прикладываются: их текст уже в задаче.
+ * его по чатам. Голосовое, которым поставили задачу, ложится в неё тоже, рядом с
+ * расшифровкой: слова распознаются с ошибками, и сверить их можно только по записи.
  */
 
 /** Ботам телеграм отдаёт файлы до 20 МБ; свой потолок — тот же, что у загрузки в CRM. */
@@ -18,6 +20,33 @@ export interface IncomingFile {
   file: TgFile;
   name: string;
   mime: string;
+  /** Уже скачано: голосовое для расшифровки, второй раз через туннель его не везём. */
+  bytes?: Buffer;
+}
+
+const AUDIO_EXTENSIONS: Record<string, string> = {
+  "audio/mpeg": ".mp3",
+  "audio/mp4": ".m4a",
+  "audio/x-m4a": ".m4a",
+};
+
+/** «Голосовое 16.12.2026 14.05.ogg»: у голосовых в телеграме своего имени нет. */
+function voiceName(sentAt: number | undefined, mime: string): string {
+  const at = sentAt ? new Date(sentAt * 1000) : new Date();
+  const time = zonedNow(env.TIMEZONE, at).time.replace(":", ".");
+  return `Голосовое ${formatDate(at, env.TIMEZONE)} ${time}${AUDIO_EXTENSIONS[mime] ?? ".ogg"}`;
+}
+
+/** Голосовое или аудио из сообщения как вложение задачи. */
+export function recordingOf(message: TgMessage, bytes?: Buffer): IncomingFile | null {
+  const file = message.voice ?? message.audio;
+  if (!file) return null;
+  const mime = file.mime_type?.startsWith("audio/")
+    ? file.mime_type
+    : message.voice
+      ? "audio/ogg"
+      : "audio/mpeg";
+  return { file, name: file.file_name ?? voiceName(message.date, mime), mime, bytes };
 }
 
 function fromMessage(message: TgMessage): IncomingFile[] {
@@ -88,7 +117,7 @@ export async function attachFiles(
       continue;
     }
     try {
-      const bytes = await downloadFile(item.file.file_id, LIMIT);
+      const bytes = item.bytes ?? (await downloadFile(item.file.file_id, LIMIT));
       await saveAttachment({
         taskId,
         fileName: item.name,
@@ -100,7 +129,7 @@ export async function attachFiles(
       room -= 1;
     } catch (cause) {
       log.warn({ err: cause }, "файл из телеграма не сохранился");
-      problems.push(`«${item.name}» не сохранился.`);
+      problems.push(`Файл «${item.name}» не сохранился.`);
     }
   }
 

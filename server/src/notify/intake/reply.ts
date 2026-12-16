@@ -12,7 +12,7 @@ import {
 import { prisma } from "../../db.js";
 import { env } from "../../env.js";
 import { afterTaskUpdate } from "../after-update.js";
-import { countFiles, isPrivateChat, taskKeyboard } from "../notifications.js";
+import { isPrivateChat, mediaOf, taskKeyboard } from "../notifications.js";
 import type { TeamUser } from "../team-user.js";
 import { escapeHtml, postMessage } from "../telegram.js";
 import { formatDate } from "../zone.js";
@@ -156,6 +156,8 @@ export async function handleTaskReply(
     plain: string;
     /** Скриншоты и документы из ответа: они ложатся в задачу. */
     files: IncomingFile[];
+    /** Голосовые из ответа: ложатся в задачу вместе с комментарием, который в них сказан. */
+    recordings: IncomingFile[];
     context: IntakeContext;
     chatId: string;
     replyTo: number;
@@ -222,6 +224,15 @@ export async function handleTaskReply(
       body.slice(0, NOTE_MAX_LENGTH),
     );
     lines.push(subtask ? "💬 Комментарий сохранён в задаче" : "💬 Комментарий сохранён");
+    // Только с комментарием: «перенеси на пятницу» голосом — команда, слушать её незачем.
+    const voice = await attachFiles(
+      task.parentId ?? task.id,
+      input.recordings,
+      author.viewer.id,
+      log,
+    );
+    if (voice.saved > 0) lines.push("🎙 Голосовое сохранено");
+    problems.push(...voice.problems);
   }
 
   const update: UpdateTaskInput = {};
@@ -344,6 +355,6 @@ export async function handleTaskReply(
   if (lines.length === 0) return;
   await say(
     [`<b>${escapeHtml(current.title)}</b>`, ...lines].join("\n"),
-    taskKeyboard({ ...current, files: await countFiles(current.parentId ?? current.id) }),
+    taskKeyboard({ ...current, ...(await mediaOf(current.parentId ?? current.id)) }),
   );
 }

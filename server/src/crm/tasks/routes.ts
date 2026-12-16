@@ -11,10 +11,18 @@ import {
   notifyNewSubtasksInBackground,
   notifyTaskInBackground,
 } from "../../notify/notifications.js";
+import { editableText, rewritten } from "../../notify/note-edit.js";
 import { escapeHtml } from "../../notify/telegram.js";
 import { taskScope } from "../access.js";
 import { invalidInput } from "../http.js";
-import { briefNotes, listNotes, noteRoutesFor } from "../notes.js";
+import {
+  briefNotes,
+  createNoteBody,
+  editableBy,
+  listNotes,
+  NOTE_MAX_LENGTH,
+  noteRoutesFor,
+} from "../notes.js";
 import { normalizeTaskStatus } from "../columns/columns.js";
 import {
   archiveCutoff,
@@ -40,6 +48,9 @@ import {
 } from "./service.js";
 
 const idParams = z.object({ id: z.string().uuid() });
+const noteParams = z.object({ id: z.string().uuid(), noteId: z.string().uuid() });
+/** `was` — текст, который человек видел: правка поверх чужой свежей правки не проходит. */
+const editNoteBody = createNoteBody.extend({ was: z.string().max(NOTE_MAX_LENGTH) });
 
 /**
  * Какие позиции займут переставленные задачи. Сотрудник присылает не всю колонку, а
@@ -324,6 +335,59 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
 
     return reply.code(204).send();
   });
+
+  /**
+   * Исправить заметку: слово в расшифровке голосового распознано неверно, а рядом теперь
+   * лежит сама запись, по которой это слышно. Кому можно, решает то же правило, что в боте.
+   */
+  app.patch(
+    "/tasks/:id/notes/:noteId",
+    { preHandler: requireTeam },
+    async (request, reply) => {
+      const params = noteParams.safeParse(request.params);
+      if (!params.success) return invalidInput(reply, params.error);
+      const parsed = editNoteBody.safeParse(request.body);
+      if (!parsed.success) return invalidInput(reply, parsed.error);
+      const { id, noteId } = params.data;
+      const viewer = request.user!;
+
+      const visible = await prisma.task.count({ where: reachableTask(id, viewer) });
+      const note = visible
+        ? await prisma.note.findFirst({
+            where: { id: noteId, entity: "task", entityId: id, ...editableBy(viewer) },
+          })
+        : null;
+      if (!note) return reply.code(404).send({ error: "Заметка не найдена" });
+
+      const { body: text, was } = parsed.data;
+      const same = editableText(text) === editableText(note.body);
+      if (!same) {
+        const body = rewritten(note.body, text);
+        if (body.length > NOTE_MAX_LENGTH) {
+          return reply.code(400).send({
+            error: `Заметка должна быть не длиннее ${NOTE_MAX_LENGTH} символов`,
+          });
+        }
+        const { count } = await prisma.note.updateMany({
+          where: { id: note.id, body: was },
+          data: { body },
+        });
+        if (count === 0) {
+          return reply.code(409).send({
+            error: "Эту заметку только что исправили. Откройте задачу заново.",
+          });
+        }
+        await audit(request, {
+          entity: "tasks",
+          entityId: id,
+          action: "update",
+          diff: { fields: ["note"], noteId: note.id },
+        });
+      }
+      const notes = await listNotes("task", id, viewer);
+      return reply.send({ note: notes.find((item) => item.id === note.id) });
+    },
+  );
 
   await noteRoutesFor(
     app,

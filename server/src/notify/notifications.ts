@@ -1,6 +1,7 @@
 import type { Lead, TaskPriority } from "@prisma/client";
 import { prisma } from "../db.js";
 import { canNotify, env } from "../env.js";
+import { ONLY_AUDIO, ONLY_FILES } from "../crm/tasks/attachment-dto.js";
 import { SUBTASK_ORDER, TASK_RELATIONS } from "../crm/tasks/dto.js";
 import { isClosed } from "../crm/tasks/service.js";
 import {
@@ -352,6 +353,8 @@ interface KeyboardTask {
   archivedAt?: Date | null;
   /** Сколько файлов у задачи (у подзадачи — у родителя): есть — есть и «🗂 Файлы». */
   files?: number;
+  /** Сколько голосовых, там же: есть — есть и «🎙 Прослушать». */
+  voices?: number;
   /** Сколько заметок не показано целиком: есть — есть и «💬 Все заметки». */
   notes?: number;
 }
@@ -375,9 +378,20 @@ export function taskActionRows(task: KeyboardTask): Keyboard {
   const show = task.files
     ? { text: `🗂 Файлы (${task.files})`, callback_data: `s:show:${task.id}` }
     : null;
+  // Голосовое — своим рядом: это само поручение, и искать его среди файлов не должны.
+  const listen = task.voices
+    ? [
+        [
+          {
+            text: task.voices > 1 ? `🎙 Прослушать (${task.voices})` : "🎙 Прослушать",
+            callback_data: `s:voice:${task.id}`,
+          },
+        ],
+      ]
+    : [];
   // У подзадачи в CRM только «сделано» и «не сделано», срока и файлов у неё не видно:
   // ей одна кнопка, иначе нажатие меняло бы то, чего в карточке нет.
-  if (task.parent) return [show ? [status, show] : [status]];
+  if (task.parent) return [show ? [status, show] : [status], ...listen];
 
   const first = [status];
   if (!closed && task.status !== "in_progress") {
@@ -397,19 +411,36 @@ export function taskActionRows(task: KeyboardTask): Keyboard {
     ? [[{ text: `💬 Все заметки (${task.notes})`, callback_data: `s:note:${task.id}` }]]
     : [];
   if (closed) {
-    return [...(show ? [first, [file, show], [edit]] : [first, [file, edit]]), ...all];
+    return [
+      ...(show ? [first, [file, show], [edit]] : [first, [file, edit]]),
+      ...listen,
+      ...all,
+    ];
   }
   return [
     first,
     [{ text: "📅 Изменить срок", callback_data: `s:due:${task.id}` }, file],
     show ? [edit, show] : [edit],
+    ...listen,
     ...all,
   ];
 }
 
 /** Сколько файлов у задачи. Файлы подзадачи лежат у родителя, поэтому `taskId` — его. */
 export function countFiles(taskId: string): Promise<number> {
-  return prisma.taskAttachment.count({ where: { taskId } });
+  return prisma.taskAttachment.count({ where: { taskId, ...ONLY_FILES } });
+}
+
+export function countVoices(taskId: string): Promise<number> {
+  return prisma.taskAttachment.count({ where: { taskId, ...ONLY_AUDIO } });
+}
+
+/** Файлы и голосовые задачи разом — для кнопок под её сообщением. */
+export async function mediaOf(
+  taskId: string,
+): Promise<{ files: number; voices: number }> {
+  const [files, voices] = await Promise.all([countFiles(taskId), countVoices(taskId)]);
+  return { files, voices };
 }
 
 /** «📎 Файлов: 3» под задачей — чтобы было видно, что скриншот доехал. */
@@ -509,16 +540,17 @@ export async function notifyTask(
   const accounts = await accountChatsOf(people);
   const others = people.filter((name) => !accounts.get(name)?.admin);
   const notes = await notesOf(task);
-  const files = await countFiles(task.parent?.id ?? task.id);
+  const media = await mediaOf(task.parent?.id ?? task.id);
   const subtasks = task.parent ? [] : await subtasksOf(task.id);
   const button = taskKeyboard({
     ...task,
-    files,
+    ...media,
     notes: notesBehindButton(notes, env.TIMEZONE),
   });
   // Скриншоты и пункты-подзадачи чаще всего и есть суть поручения: исполнитель должен
   // видеть их ещё до того, как откроет задачу.
-  const withFiles = (text: string) => [text, ...taskTail(files, subtasks)].join("\n");
+  const withFiles = (text: string) =>
+    [text, ...taskTail(media.files, subtasks)].join("\n");
 
   const privateText = withFiles(
     taskMessage({

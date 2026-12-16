@@ -11,7 +11,7 @@ import { prisma } from "../../db.js";
 import { env } from "../../env.js";
 import type { Viewer } from "../access.js";
 import { invalidInput } from "../http.js";
-import { INLINE_TYPES, toAttachmentDto } from "./attachment-dto.js";
+import { INLINE_TYPES, isAudio, toAttachmentDto } from "./attachment-dto.js";
 import { reachableTask } from "./service.js";
 
 /**
@@ -43,6 +43,9 @@ const EXTENSIONS: Record<string, string> = {
   "image/webp": ".webp",
   "application/pdf": ".pdf",
   "video/mp4": ".mp4",
+  "audio/ogg": ".ogg",
+  "audio/mpeg": ".mp3",
+  "audio/mp4": ".m4a",
 };
 
 /** Расширение только из букв и цифр: имя на диске не должно нести ничего от присланного. */
@@ -70,8 +73,10 @@ export async function saveAttachment(input: {
   createdById: string | null;
 }): Promise<TaskAttachment> {
   const fileName = cleanName(input.fileName);
+  // Без параметров: «audio/ogg; codecs=opus» — это тот же audio/ogg.
   const mimeType =
-    input.mimeType.toLowerCase().slice(0, 100) || "application/octet-stream";
+    input.mimeType.toLowerCase().split(";")[0]!.trim().slice(0, 100) ||
+    "application/octet-stream";
   const storageKey = `${randomUUID()}${extensionOf(fileName, mimeType)}`;
   await mkdir(directory(), { recursive: true });
   const path = join(directory(), storageKey);
@@ -138,6 +143,23 @@ function disposition(kind: "inline" | "attachment", fileName: string): string {
   return `${kind}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(fileName)}`;
 }
 
+/**
+ * Кусок файла по заголовку `Range`. Нужен плееру: перемотка просит середину записи, а Safari
+ * без таких ответов звук не играет вовсе. Несколько кусков сразу браузеры для звука не
+ * просят, и такой запрос, как и непонятный, получает файл целиком: стандарт это разрешает.
+ */
+export function rangeOf(
+  header: string | undefined,
+  size: number,
+): { start: number; end: number } | null | "unsatisfiable" {
+  const match = header?.match(/^bytes=(\d*)-(\d*)$/);
+  if (!match || (!match[1] && !match[2])) return null;
+  // «bytes=-500» — последние 500 байт.
+  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+  return start > end || start >= size ? "unsatisfiable" : { start, end };
+}
+
 export async function attachmentRoutes(app: FastifyInstance): Promise<void> {
   app.get(
     "/tasks/:id/attachments/:attachmentId",
@@ -159,10 +181,22 @@ export async function attachmentRoutes(app: FastifyInstance): Promise<void> {
       const info = await stat(path).catch(() => null);
       if (!info?.isFile()) return reply.code(404).send({ error: "Файл не найден" });
 
-      const inline = INLINE_TYPES.has(row.mimeType);
+      // Звук открывать безопасно: как код его не исполнит ни один браузер, а с `nosniff` он
+      // и не примет за страницу файл, который назвали звуком.
+      const inline = INLINE_TYPES.has(row.mimeType) || isAudio(row.mimeType);
+      const range = rangeOf(request.headers.range, info.size);
+      if (range === "unsatisfiable") {
+        return reply.code(416).header("Content-Range", `bytes */${info.size}`).send();
+      }
+      if (range) {
+        reply
+          .code(206)
+          .header("Content-Range", `bytes ${range.start}-${range.end}/${info.size}`);
+      }
       reply
         .header("Content-Type", inline ? row.mimeType : "application/octet-stream")
-        .header("Content-Length", info.size)
+        .header("Accept-Ranges", "bytes")
+        .header("Content-Length", range ? range.end - range.start + 1 : info.size)
         .header(
           "Content-Disposition",
           disposition(inline ? "inline" : "attachment", row.fileName),
@@ -177,7 +211,7 @@ export async function attachmentRoutes(app: FastifyInstance): Promise<void> {
           "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'",
         );
       }
-      return reply.send(createReadStream(path));
+      return reply.send(createReadStream(path, range ?? undefined));
     },
   );
 

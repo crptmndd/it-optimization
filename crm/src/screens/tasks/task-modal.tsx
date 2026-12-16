@@ -8,7 +8,7 @@ import {
 } from "react";
 import { ApiError } from "@/api/client";
 import type { Project } from "@/api/projects";
-import { addTaskNote, getTask, type SubtaskProgress } from "@/api/tasks";
+import { addTaskNote, editTaskNote, getTask, type SubtaskProgress } from "@/api/tasks";
 import {
   noteProblem,
   NotesPanel,
@@ -210,6 +210,7 @@ export function TaskModal({
               ref={notes}
               load={loadNotes}
               add={(body) => addTaskNote(taskId, body)}
+              edit={(note, body) => editTaskNote(taskId, note, body)}
               savedWithForm
             />
           ) : (

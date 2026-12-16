@@ -197,7 +197,9 @@ async function send<T>(
 
 /** Файл для отправки в чат: фото и видео показываются в чате, документ — файлом. */
 export interface OutgoingMedia {
-  kind: "photo" | "video" | "document";
+  kind: "photo" | "video" | "document" | "voice" | "audio";
+  /** Длина голосового в секундах: без неё часть телефонов показывает «0:00». */
+  duration?: number;
   name: string;
   mime: string;
   bytes: Buffer;
@@ -244,6 +246,8 @@ const SINGLE: Record<OutgoingMedia["kind"], string> = {
   photo: "sendPhoto",
   video: "sendVideo",
   document: "sendDocument",
+  voice: "sendVoice",
+  audio: "sendAudio",
 };
 
 /**
@@ -270,7 +274,10 @@ export async function sendMedia(
   const [item] = items;
   if (!item) return;
   if (items.length === 1) {
-    const form = multipart({ ...fields, ...caption }, [{ field: item.kind, file: item }]);
+    const duration = item.duration ? { duration: String(item.duration) } : undefined;
+    const form = multipart({ ...fields, ...caption, ...duration }, [
+      { field: item.kind, file: item },
+    ]);
     await send(
       SINGLE[item.kind],
       form.body,
@@ -647,6 +654,8 @@ export type TgOrigin =
 
 export interface TgMessage {
   message_id: number;
+  /** Когда отправлено, в секундах. */
+  date?: number;
   chat: { id: number; type: string };
   from?: TgUser;
   text?: string;
