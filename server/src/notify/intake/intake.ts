@@ -39,6 +39,7 @@ import {
   type Plan,
   type PlannedTask,
 } from "./parse.js";
+import type { Said } from "./named.js";
 
 /**
  * Задачи из сообщений. В личке бот разбирает всё, что ему пишут, пересылают или
@@ -237,6 +238,15 @@ function originOf(message: TgMessage): string | null {
 }
 
 /**
+ * Своё же сообщение, пересланное боту: слова в нём — автора, а не кого-то третьего. С
+ * подписью «Переслано от …» модель принимала имя из неё за исполнителя.
+ */
+function isOwnForward(message: TgMessage): boolean {
+  const origin = message.forward_origin;
+  return origin?.type === "user" && origin.sender_user.id === message.from?.id;
+}
+
+/**
  * Текст со ссылками. Ссылка под словом («вот макет») приходит отдельно от текста, и без
  * неё исполнитель получил бы слово без адреса. Смещения телеграма — в UTF-16, как и
  * индексы строк в JS, поэтому режутся напрямую.
@@ -287,7 +297,8 @@ async function sourceOf(
 ): Promise<{
   text: string;
   plain: string;
-  own: string;
+  /** Слова без подписей: по ним видно, назвали ли исполнителя. */
+  said: Said;
   /** Расшифровки голосовых дословно: они ложатся в заметку задачи. */
   voice: string;
   problem: string | null;
@@ -296,6 +307,7 @@ async function sourceOf(
   const plain: string[] = [];
   /** Слова самого автора, без пересланного: из них задача, если модель не ответила. */
   const own: string[] = [];
+  const all: string[] = [];
   const voices: string[] = [];
   const problems: string[] = [];
   let words = false;
@@ -307,6 +319,7 @@ async function sourceOf(
   if (quoted) {
     const from = originOf(quoted) ?? fullName(quoted.from);
     blocks.push(`Сообщение от ${from}, на которое отвечает автор:\n${textOf(quoted)}`);
+    all.push(textOf(quoted));
     words = true;
   }
 
@@ -344,8 +357,9 @@ async function sourceOf(
     parts.push(...attachmentsOf(message));
     if (parts.length === 0) continue;
 
-    const origin = originOf(message);
+    const origin = isOwnForward(message) ? null : originOf(message);
     if (!origin) own.push(...spoken);
+    all.push(...spoken);
     const said = parts.join("\n");
     plain.push(origin ? `Переслано от ${origin}: ${said}` : said);
     blocks.push(
@@ -357,7 +371,10 @@ async function sourceOf(
   return {
     text: words ? text.slice(0, MAX_SOURCE) : "",
     plain: words ? plain.join("\n\n").slice(0, MAX_SOURCE) : "",
-    own: own.join("\n").slice(0, MAX_SOURCE),
+    said: {
+      all: all.join("\n").slice(0, MAX_SOURCE),
+      own: own.join("\n").slice(0, MAX_SOURCE),
+    },
     voice: voices.join("\n\n"),
     problem: problems[0] ?? null,
   };
@@ -489,14 +506,14 @@ async function processBundle(bundle: Bundle, log: Log): Promise<void> {
     /** Пометка на карточке, если задача поставлена без модели. */
     let degraded: string | null = null;
     try {
-      plan = await planTasks(context, source.text);
+      plan = await planTasks(context, source.text, source.said);
     } catch (cause) {
       // Модель не ответила, ответила не то или Replicate недоступен: поручение не должно
       // пропасть. Задача ставится из текста как есть, а вопрос («что у Вадима?»)
       // задачей не становится — на него честно отвечаем, что не вышло.
       const owner = cause instanceof ReplicateError && cause.needsOwner;
-      const asked = /\?\s*$/.test(source.own || source.plain);
-      const task = asked ? null : fallbackTask(source.own, source.plain, context);
+      const asked = /\?\s*$/.test(source.said.own || source.plain);
+      const task = asked ? null : fallbackTask(source.said, source.plain, context);
       if (!task) throw cause;
       log.error(
         { err: cause },

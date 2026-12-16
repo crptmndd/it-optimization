@@ -202,6 +202,7 @@ export async function handleTaskAction(query: TgCallbackQuery, log: Log): Promis
         telegramId: query.from.id,
         name: presser.name,
         source: {
+          chatId,
           messageId: message.message_id,
           view: viewOf(message.reply_markup, message.text),
         },

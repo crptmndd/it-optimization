@@ -6,10 +6,12 @@ import { assertDevelopers } from "../crm/people.js";
 import { deleteAttachments } from "../crm/tasks/attachments.js";
 import { reachableTask, updateTask, type UpdateTaskInput } from "../crm/tasks/service.js";
 import { prisma } from "../db.js";
+import { env } from "../env.js";
 import { hasPendingNotice } from "./intake/cards.js";
 import { loadPeople } from "./intake/parse.js";
 import { afterTaskUpdate } from "./after-update.js";
-import { countFiles } from "./notifications.js";
+import { editableNotes, editableText } from "./note-edit.js";
+import { countFiles, isPrivateChat, isVoiceNote } from "./notifications.js";
 import { askForInput } from "./pending.js";
 import {
   refreshTaskMessage,
@@ -28,11 +30,14 @@ import {
   type Keyboard,
   type TgCallbackQuery,
 } from "./telegram.js";
+import { formatDate } from "./zone.js";
 
 /**
- * «✏️ Редактировать» под задачей: меню в том же сообщении — название, описание,
- * важность, срок, исполнители, проект и удаление файлов. Важность, люди и проект выбираются кнопками,
- * название, описание и срок бот спрашивает текстом (`pending.ts`). Правка идёт через
+ * «✏️ Редактировать» под задачей: меню в том же сообщении — текст задачи (расшифровка
+ * голосового или описание), название, важность, срок, исполнители, проект и удаление
+ * файлов. Важность, люди и проект выбираются кнопками, название, текст и срок бот
+ * спрашивает словами (`pending.ts`). «Описание» дописывает новую заметку, «Исправить
+ * текст» меняет ту, что уже стоит (`note-edit.ts`). Правка идёт через
  * `updateTask`, как форма CRM: поменять можно только видимую тебе задачу, и уведомления
  * новым исполнителям те же.
  *
@@ -97,15 +102,36 @@ async function framed(taskId: string, view: ViewKind, hint: string): Promise<str
   return rendered ? `${rendered.text}\n\n${hint}` : hint;
 }
 
-async function mainMenu(task: EditTask, view: ViewKind): Promise<Menu> {
+async function mainMenu(
+  task: EditTask,
+  view: ViewKind,
+  presser: TeamUser,
+): Promise<Menu> {
   const id = task.id;
-  const files = await countFiles(id);
+  const [files, notes] = await Promise.all([
+    countFiles(id),
+    editableNotes(id, presser.viewer),
+  ]);
+  const voice = notes.length > 0 && notes.every((note) => isVoiceNote(note.body));
   return {
     text: await framed(id, view, "✏️ <b>Что изменить?</b>"),
     keyboard: [
+      ...(notes.length > 0
+        ? [
+            [
+              {
+                text: voice ? "🎙 Исправить расшифровку" : "📝 Исправить текст",
+                callback_data: data("text", view, id),
+              },
+            ],
+          ]
+        : []),
       [
         { text: "✏️ Название", callback_data: data("title", view, id) },
-        { text: "💬 Описание", callback_data: data("note", view, id) },
+        {
+          text: notes.length > 0 ? "💬 Дописать" : "💬 Описание",
+          callback_data: data("note", view, id),
+        },
       ],
       [
         { text: "⚡ Важность", callback_data: data("prio", view, id) },
@@ -133,6 +159,34 @@ async function mainMenu(task: EditTask, view: ViewKind): Promise<Menu> {
 interface Menu {
   text: string;
   keyboard: Keyboard;
+}
+
+/** Заметок несколько — сначала выбирают, какую исправить. Сверху свежие, как в сообщении. */
+async function notesMenu(
+  taskId: string,
+  view: ViewKind,
+  notes: Awaited<ReturnType<typeof editableNotes>>,
+): Promise<Menu> {
+  const options = notes.map((note) => {
+    const who = [
+      note.author?.name?.trim(),
+      formatDate(note.createdAt, env.TIMEZONE).slice(0, 5),
+    ]
+      .filter(Boolean)
+      .join(", ");
+    const start = shorten(editableText(note.body).replace(/\s+/g, " "));
+    return {
+      text: `${isVoiceNote(note.body) ? "🎙" : "💬"} ${who}: ${start}`,
+      callback_data: data("nt", view, taskId, shortKey(note.id)),
+    };
+  });
+  return {
+    text: await framed(taskId, view, "📝 <b>Какой текст исправить?</b>"),
+    keyboard: [
+      ...rows(options, 1),
+      [{ text: "⬅️ Назад", callback_data: data("menu", view, taskId) }],
+    ],
+  };
 }
 
 async function priorityMenu(task: EditTask, view: ViewKind): Promise<Menu> {
@@ -326,7 +380,8 @@ export async function handleEdit(
   };
 
   /** Файлов не осталось — например, их удалили в CRM, пока меню было открыто. */
-  const noFiles = async (toast: string) => show(await mainMenu(task, view), toast);
+  const noFiles = async (toast: string) =>
+    show(await mainMenu(task, view, presser), toast);
 
   /** Правка задачи, журнал, уведомления и сообщение в прежнем виде со строкой внизу. */
   const apply = async (input: UpdateTaskInput, footer: string, notify = true) => {
@@ -410,7 +465,7 @@ export async function handleEdit(
 
   switch (action) {
     case "menu":
-      return show(await mainMenu(task, view));
+      return show(await mainMenu(task, view, presser));
     case "files":
     case "ft":
     case "fu": {
@@ -480,10 +535,48 @@ export async function handleEdit(
           chatId,
           telegramId: query.from.id,
           name: presser.name,
-          source: { messageId: message.message_id, view },
+          source: { chatId, messageId: message.message_id, view },
         }),
       ]);
       return;
+    case "text":
+    case "nt": {
+      const notes = await editableNotes(task.id, presser.viewer);
+      if (notes.length === 0) {
+        return show(await mainMenu(task, view, presser), "Исправлять здесь нечего");
+      }
+      const note =
+        action === "nt"
+          ? notes.find((item) => shortKey(item.id) === extra)
+          : notes.length === 1
+            ? notes[0]
+            : undefined;
+      if (!note) {
+        return show(
+          await notesMenu(task.id, view, notes),
+          action === "nt" ? "Этого текста уже нет" : undefined,
+        );
+      }
+      // Текст уходит целиком, а в общем чате заметки целиком не показывают никому: там
+      // бывают данные клиентов. Поэтому правка — в личке, как «Все заметки» и файлы.
+      const inPrivate = isPrivateChat(chatId);
+      await Promise.all([
+        answerCallback(
+          query.id,
+          inPrivate ? undefined : "Текст для правки — в личных сообщениях с ботом",
+        ),
+        askForInput({
+          kind: "text",
+          note: { id: note.id, text: editableText(note.body) },
+          taskId: task.id,
+          chatId: inPrivate ? chatId : String(query.from.id),
+          telegramId: query.from.id,
+          name: presser.name,
+          source: { chatId, messageId: message.message_id, view },
+        }),
+      ]);
+      return;
+    }
     case "prio":
       return show(await priorityMenu(task, view));
     case "ps": {

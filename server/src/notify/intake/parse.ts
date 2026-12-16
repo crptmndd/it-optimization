@@ -8,6 +8,7 @@ import { OPEN_TASK_STATUSES, TASK_PRIORITIES } from "../../crm/tasks/dto.js";
 import { prisma } from "../../db.js";
 import { env } from "../../env.js";
 import { startOfTomorrow, zonedNow } from "../zone.js";
+import { fold, isNamed, type Said } from "./named.js";
 
 /**
  * Сообщение → задачи. Модель видит команду, проекты и открытые задачи того, кто пишет,
@@ -238,7 +239,7 @@ const RULES = `Верни только JSON без пояснений и без 
 
 Правила для задач:
 - title: коротко, как в трекере задач: 3–10 слов, до 100 символов. Без имени исполнителя и срока: «Фиксы по кошельку Камилю» → «Фиксы по кошельку». Сохраняй главное конкретное слово — название сервиса, соцсети, продукта, клиента, города: «Изучить парсинг Threads», а не «Создать парсер социальной сети». Действие — то, что сказано: «изучить», «проработать возможность», «ознакомиться» не превращай в «создать» или «реализовать».
-- assignees: кому поручено. Имена в любом падеже («Камилю», «на Вадима», «для Тимура») и ники приводи к имени из списка команды. «Мне», «себе», «я» — автор сообщения. Никто не назван — пустой список.
+- assignees: кому поручено. Имена в любом падеже («Камилю», «на Вадима», «для Тимура») и ники приводи к имени из списка команды. «Мне», «себе», «я сделаю» — автор сообщения. Никто не назван — пустой список, и это обычное дело: не подставляй ни автора, ни того, чьё сообщение переслано, ни кого-то по догадке. «Смотри», «у тебя», «у нас», «я думаю», «мне кажется» — просто речь, а не поручение кому-то.
 - project: код проекта, если задача явно про него (по названию, клиенту, продукту), иначе null. Не угадывай.
 - parent: код задачи, только если автор прямо называет сообщение подзадачей, пунктом или частью задачи из списка («в задачу про кошелёк добавь…», «подзадача к…»). Похожее или совпадающее название — не повод: это новая задача, parent null. При parent поля project и subtasks не заполняй.
 - due: срок в формате ГГГГ-ММ-ДД, если назван («завтра», «до пятницы», «к 15-му»): бери дату из календаря. День недели — ближайший будущий, не сегодняшний: «к среде», сказанное в среду, — среда через неделю. «Сегодня» — сегодняшняя дата. Нет срока — null.
@@ -350,10 +351,6 @@ export interface PlannedTask {
 const MAX_TASKS = 5;
 const MAX_SUBTASKS = 15;
 
-function fold(value: string): string {
-  return value.toLowerCase().replace(/ё/g, "е").trim();
-}
-
 const SELF = new Set([
   "я",
   "мне",
@@ -390,6 +387,8 @@ export function resolvePerson(
   if (exact) return exact.name;
 
   const word = clean.split(/\s+/)[0]!;
+  // «Его» в начале фразы — местоимение, а по началу слова оно совпадает с Егором.
+  if (word === "его") return null;
   const matches = people.filter((person) => {
     const first = fold(person.name).split(/\s+/)[0]!;
     const stem = first.slice(0, Math.max(3, first.length - 2));
@@ -413,6 +412,22 @@ export function resolvePeople(
     }
   }
   return { developers: developers.slice(0, MAX_DEVELOPERS), unknown };
+}
+
+/**
+ * Те, кого в сообщении действительно назвали. Остальных модель додумала: задача остаётся без
+ * исполнителя, и карточка спросит автора, кому её поручить.
+ */
+function namedPeople(
+  names: string[] | null | undefined,
+  said: Said,
+  context: IntakeContext,
+): { developers: string[]; unknown: string[] } {
+  const { developers, unknown } = resolvePeople(names, context);
+  return {
+    developers: developers.filter((name) => isNamed(name, said, context)),
+    unknown,
+  };
 }
 
 export function clip(value: string | null | undefined, max: number): string {
@@ -469,6 +484,7 @@ function toPlan(
   raw: z.infer<typeof rawPlan>,
   context: IntakeContext,
   allowParent: boolean,
+  said: Said,
 ): PlannedTask[] {
   return (raw.tasks ?? []).slice(0, MAX_TASKS).flatMap((item): PlannedTask[] => {
     const title = clip(item.title, 300);
@@ -481,14 +497,14 @@ function toPlan(
       ? undefined
       : (context.projects.get(code(item.project)) ??
         (suggested ? projectOfTask(suggested, context) : undefined));
-    const people = resolvePeople(item.assignees, context);
+    const people = namedPeople(item.assignees, said, context);
 
     const subtasks = parent
       ? []
       : (item.subtasks ?? []).slice(0, MAX_SUBTASKS).flatMap((sub): PlannedSubtask[] => {
           const subTitle = clip(sub.title, 300);
           return subTitle
-            ? [{ title: subTitle, ...resolvePeople(sub.assignees, context) }]
+            ? [{ title: subTitle, ...namedPeople(sub.assignees, said, context) }]
             : [];
         });
 
@@ -578,18 +594,18 @@ const URGENT = /срочн|горит|asap|немедленн/i;
  * адресат, в название оно не идёт. Весь текст ложится в заметку: там детали и ссылки.
  */
 export function fallbackTask(
-  own: string,
+  said: Said,
   everything: string,
   context: IntakeContext,
 ): PlannedTask | null {
-  const base = (own.trim() || everything.trim()).replace(/^\(голосом\)\s*/, "");
+  const base = (said.own.trim() || everything.trim()).replace(/^\(голосом\)\s*/, "");
   const line = base.split("\n").find((item) => item.trim()) ?? "";
   if (!line.trim()) return null;
 
   const bare = (word: string) => word.replace(/[^\p{L}\p{N}@_]/gu, "");
   const words = line.trim().split(/\s+/);
   const named = words.map(bare).filter((word) => /^(\p{Lu}|@)/u.test(word));
-  const { developers } = resolvePeople(named, context);
+  const { developers } = namedPeople(named, said, context);
 
   const lead = bare(words[0] ?? "");
   const addressed =
@@ -657,13 +673,17 @@ export type Plan =
  * Поручение или вопрос. Пустой список задач значит «поручения здесь нет»: это ответ, а
  * не сбой. Сомнение решается в пользу поручения: лишнюю задачу отменяют одной кнопкой.
  */
-export async function planTasks(context: IntakeContext, message: string): Promise<Plan> {
+export async function planTasks(
+  context: IntakeContext,
+  message: string,
+  said: Said,
+): Promise<Plan> {
   const raw = await askModel(buildPrompt(context, message), rawPlan);
   if (raw.intent === "question" && raw.query) {
     return { intent: "question", query: toQuery(raw.query, context) };
   }
   const allowParent = Boolean(context.focus) || EXPLICIT_PARENT.test(message);
-  return { intent: "task", tasks: toPlan(raw, context, allowParent) };
+  return { intent: "task", tasks: toPlan(raw, context, allowParent, said) };
 }
 
 /**

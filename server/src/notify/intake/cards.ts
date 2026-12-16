@@ -147,7 +147,12 @@ export async function renderCard(
       text: `${task.developers.includes(name) ? "✅ " : ""}${name}`,
       callback_data: `t:${task.id}:${personKey(name)}`,
     }));
-    lines.push("", "Отметьте исполнителей: сохраняется сразу.");
+    lines.push(
+      "",
+      task.developers.length === 0
+        ? "👤 <b>Исполнитель не указан. Кому поручить?</b>\nОтметьте одного или нескольких, сохраняется сразу."
+        : "Отметьте исполнителей: сохраняется сразу.",
+    );
     return {
       text: lines.join("\n"),
       keyboard: [
@@ -225,6 +230,17 @@ export function scheduleNotice(notice: Notice, log: Log): void {
   if (previous) clearTimeout(previous.timer);
   const timer = setTimeout(() => void fire(notice.taskId), NOTIFY_DELAY_MS);
   pending.set(notice.taskId, { timer, notice, log });
+}
+
+/**
+ * Отодвинуть уведомление, которое ещё не ушло: автор как раз правит задачу, и через минуту
+ * исполнитель получил бы текст с той самой ошибкой. Ушедшего или отменённого не касается.
+ */
+export function postponeNotice(taskId: string, delay = NOTIFY_DELAY_MS): void {
+  const entry = pending.get(taskId);
+  if (!entry) return;
+  clearTimeout(entry.timer);
+  entry.timer = setTimeout(() => void fire(taskId), delay);
 }
 
 /** Остановка сервера: ждущие уведомления уходят сразу, но не дольше десяти секунд. */

@@ -183,6 +183,12 @@ const NOTES_BUDGET = 1500;
 
 /** Метка дословной расшифровки голосового в заметке задачи (`withTranscript` в intake). */
 export const VOICE_NOTE_MARK = "🎙 Голосом, дословно:";
+/** Та же расшифровка, в которой человек поправил слова (`note-edit.ts`). */
+export const VOICE_NOTE_FIXED_MARK = "🎙 Голосом, исправлено:";
+
+export function isVoiceNote(body: string): boolean {
+  return body.includes(VOICE_NOTE_MARK) || body.includes(VOICE_NOTE_FIXED_MARK);
+}
 
 /**
  * Расшифровку голосового показываем почти целиком: это запись сказанного, а не пересказ, и
@@ -194,7 +200,7 @@ const VOICE_NOTE_LIMIT = 1500;
 
 function shorten(text: string): string {
   const clean = text.trim();
-  const limit = clean.includes(VOICE_NOTE_MARK) ? VOICE_NOTE_LIMIT : NOTE_LIMIT;
+  const limit = isVoiceNote(clean) ? VOICE_NOTE_LIMIT : NOTE_LIMIT;
   if (clean.length <= limit) return clean;
   return `${clean.slice(0, limit).trimEnd()}…`;
 }
@@ -263,9 +269,7 @@ function noteBlock(notes: TaskNote[], timeZone: string): NoteBlock {
     const day = note.createdAt ? formatDate(note.createdAt, timeZone).slice(0, 5) : null;
     const who = [note.author, day].filter(Boolean).join(", ");
     const head = who ? `${who}: ` : "• ";
-    const limit = note.body.includes(VOICE_NOTE_MARK)
-      ? VOICE_NOTE_LIST_LIMIT
-      : NOTE_LIST_LIMIT;
+    const limit = isVoiceNote(note.body) ? VOICE_NOTE_LIST_LIMIT : NOTE_LIST_LIMIT;
     const room = NOTES_BUDGET - used - head.length;
     if (room < Math.min(NOTE_TAIL_ROOM, note.body.length)) {
       hidden += 1;

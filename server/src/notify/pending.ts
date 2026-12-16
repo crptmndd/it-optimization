@@ -5,9 +5,17 @@ import { createNote, NOTE_MAX_LENGTH } from "../crm/notes.js";
 import { reachableTask, updateTask } from "../crm/tasks/service.js";
 import { prisma } from "../db.js";
 import { canIntake, env } from "../env.js";
+import { NOTIFY_DELAY_MS, postponeNotice } from "./intake/cards.js";
 import { attachFiles, filesOf } from "./intake/files.js";
 import { askModel, dateBlock, dueFrom } from "./intake/parse.js";
 import { afterTaskUpdate } from "./after-update.js";
+import {
+  correct,
+  editableNotes,
+  editableText,
+  looksLikeEdit,
+  losesText,
+} from "./note-edit.js";
 import { isPrivateChat } from "./notifications.js";
 import { refreshTaskMessage, type ViewKind } from "./task-view.js";
 import { teamUserOf, type TeamUser } from "./team-user.js";
@@ -31,8 +39,11 @@ interface Log {
   error: (obj: unknown, msg: string) => void;
 }
 
-/** Срок, файл, а из меню «✏️ Редактировать» — новое название и описание. */
-type Kind = "due" | "file" | "title" | "note";
+/**
+ * Срок, файл, а из меню «✏️ Редактировать» — новое название, описание (`note`, новой
+ * заметкой) и исправленный текст заметки, которая уже стоит в задаче (`text`).
+ */
+type Kind = "due" | "file" | "title" | "note" | "text";
 
 interface Pending {
   kind: Kind;
@@ -40,9 +51,15 @@ interface Pending {
   chatId: string;
   telegramId: number;
   /** Сообщение о задаче, которое обновится в прежнем виде, когда ответ придёт. */
-  source: { messageId: number; view: ViewKind };
+  source: { chatId: string; messageId: number; view: ViewKind };
   /** Вопрос бота: в общем чате ответом считается только ответ на него. */
   promptId: number;
+  /** Какую заметку правят и в каком сообщении лежит её текст для копирования. */
+  note?: { id: string; messageId: number };
+  /** Текст, который заменил бы почти всю заметку: бот ждёт на него «да». */
+  proposed?: string;
+  /** Слишком длинный текст телеграм делит на сообщения: хвост после отказа пропускаем. */
+  mutedUntil?: number;
   expiresAt: number;
   /** Сколько файлов уже легло: альбом приходит несколькими сообщениями. */
   saved: number;
@@ -53,6 +70,8 @@ interface Pending {
 }
 
 const WAIT_MS = 10 * 60_000;
+/** Вторая половина разрезанного телеграмом текста приходит сразу за первой. */
+const SPLIT_TAIL_MS = 3_000;
 /** Альбом приходит пачкой за секунду: подтверждение ждёт, пока она закончится. */
 const ALBUM_QUIET_MS = 2_000;
 
@@ -62,6 +81,17 @@ function keyOf(chatId: string, telegramId: number): string {
   return `${chatId}:${telegramId}`;
 }
 
+/**
+ * Ожидание кончилось. Уведомление исполнителям, отложенное на время правки, снова идёт
+ * через минуту: автор может поправить что-то ещё.
+ */
+function stopWaiting(pending: Pending): void {
+  const key = keyOf(pending.chatId, pending.telegramId);
+  if (waiting.get(key) === pending) waiting.delete(key);
+  postponeNotice(pending.taskId, NOTIFY_DELAY_MS);
+}
+
+const CONFIRM = /^(да|ага|угу|верно|замени|заменить|заменяй|yes)[.!]?$/i;
 const CANCEL = /^(отмена|отменить|отмени|не надо|стоп|cancel)$/i;
 
 export async function askForInput(input: {
@@ -71,8 +101,14 @@ export async function askForInput(input: {
   telegramId: number;
   name: string;
   source: Pending["source"];
+  /** Для `text`: заметка и её текст, который человек скопирует и исправит. */
+  note?: { id: string; text: string };
 }): Promise<void> {
   const { kind, chatId } = input;
+  // Из общего чата правка текста уходит в личку: там отвечать не на что.
+  const replyTo = chatId === input.source.chatId ? input.source.messageId : undefined;
+  // Свежепоставленную задачу исполнитель ещё не видел: пусть увидит уже исправленную.
+  postponeNotice(input.taskId, WAIT_MS);
   const group = !isPrivateChat(chatId);
   // `selective` открывает ответ только у упомянутых, поэтому в общем чате зовём по имени.
   const who = group
@@ -99,15 +135,32 @@ export async function askForInput(input: {
       text: `💬 ${who}${cap("напишите")} описание${reply} — оно встанет в задачу и в уведомление о ней.`,
       placeholder: "Что сделать, ссылки, детали",
     },
+    text: {
+      text: [
+        "📝 Нажмите на текст выше — он скопируется. Вставьте, исправьте и пришлите целиком.",
+        "",
+        "Ошибка в одном-двух словах? Пришлите только их, каждую замену с новой строки:",
+        "<code>было -&gt; стало</code>",
+      ].join("\n"),
+      placeholder: "Текст целиком или «было -> стало»",
+    },
   };
 
+  // Отдельным сообщением и моноширинным: в телеграме такой текст копируется одним нажатием.
+  const textId = input.note
+    ? await postMessage(chatId, `<code>${escapeHtml(input.note.text)}</code>`, {
+        replyTo,
+      })
+    : null;
   const promptId = await postMessage(chatId, prompts[kind].text, {
-    replyTo: input.source.messageId,
+    replyTo: textId ?? replyTo,
     forceReply: prompts[kind].placeholder,
   });
 
   const key = keyOf(chatId, input.telegramId);
-  clearTimeout(waiting.get(key)?.confirm);
+  const previous = waiting.get(key);
+  clearTimeout(previous?.confirm);
+  if (previous && previous.taskId !== input.taskId) stopWaiting(previous);
   waiting.set(key, {
     kind,
     taskId: input.taskId,
@@ -115,6 +168,8 @@ export async function askForInput(input: {
     telegramId: input.telegramId,
     source: input.source,
     promptId,
+    ...(input.note &&
+      textId !== null && { note: { id: input.note.id, messageId: textId } }),
     expiresAt: Date.now() + WAIT_MS,
     saved: 0,
     problems: [],
@@ -135,25 +190,21 @@ export async function consumePending(message: TgMessage, log: Log): Promise<bool
   if (!pending) return false;
 
   if (Date.now() > pending.expiresAt) {
-    waiting.delete(key);
+    stopWaiting(pending);
     return false;
   }
-  if (
-    !isPrivateChat(chatId) &&
-    message.reply_to_message?.message_id !== pending.promptId
-  ) {
-    return false;
-  }
+  const repliedTo = message.reply_to_message?.message_id;
+  if (!isPrivateChat(chatId) && repliedTo !== pending.promptId) return false;
 
   const text = (message.text ?? message.caption ?? "").trim();
   if (text.startsWith("/")) {
-    waiting.delete(key);
+    stopWaiting(pending);
     return false;
   }
 
   const files = filesOf([message], null);
   if (files.length === 0 && CANCEL.test(text)) {
-    waiting.delete(key);
+    stopWaiting(pending);
     await postMessage(chatId, "Хорошо, ничего не меняю.", {
       replyTo: message.message_id,
     });
@@ -162,10 +213,16 @@ export async function consumePending(message: TgMessage, log: Log): Promise<bool
 
   const user = await teamUserOf(from.id);
   if (!user) {
-    waiting.delete(key);
+    stopWaiting(pending);
     return false;
   }
 
+  if (pending.kind === "text") {
+    const direct =
+      repliedTo === pending.promptId ||
+      (repliedTo !== undefined && repliedTo === pending.note?.messageId);
+    return consumeCorrection(pending, message, text, direct, user, log);
+  }
   if (pending.kind === "file") return consumeFile(pending, message, files, user, log);
   if (pending.kind === "title" || pending.kind === "note") {
     return consumeText(pending, message, text, user, log);
@@ -184,7 +241,6 @@ async function consumeText(
   user: TeamUser,
   log: Log,
 ): Promise<boolean> {
-  const key = keyOf(pending.chatId, pending.telegramId);
   const say = (reply: string) =>
     postMessage(pending.chatId, reply, { replyTo: message.message_id });
   if (!text) {
@@ -195,7 +251,7 @@ async function consumeText(
     );
     return true;
   }
-  waiting.delete(key);
+  stopWaiting(pending);
 
   let footer: string;
   // Ответ «готово» уходит вместе с перерисовкой, а не перед ней: каждый — путь до телеграма.
@@ -243,10 +299,124 @@ async function consumeText(
   await Promise.all([
     said,
     refreshTaskMessage({
-      chatId: pending.chatId,
       ...pending.source,
       taskId: pending.taskId,
       footer,
+    }).catch((cause: unknown) =>
+      log.warn({ err: cause }, "сообщение о задаче не обновилось"),
+    ),
+  ]);
+  return true;
+}
+
+/**
+ * Исправленный текст заметки: целиком или парами «было → стало». Правка заменяет текст, а
+ * не дописывает, поэтому осторожнее остальных: в личке непохожее сообщение, которое не
+ * ответ на вопрос бота, — это новая задача, а не правка, и прежний текст остаётся цел.
+ */
+async function consumeCorrection(
+  pending: Pending,
+  message: TgMessage,
+  sent: string,
+  direct: boolean,
+  user: TeamUser,
+  log: Log,
+): Promise<boolean> {
+  if (pending.mutedUntil && Date.now() < pending.mutedUntil) return true;
+  const say = (reply: string) =>
+    postMessage(pending.chatId, reply, { replyTo: message.message_id });
+  const confirmed = pending.proposed !== undefined && CONFIRM.test(sent);
+  const text = confirmed ? pending.proposed! : sent;
+  pending.proposed = undefined;
+
+  const [task, notes] = await Promise.all([
+    prisma.task.count({ where: reachableTask(pending.taskId, user.viewer) }),
+    editableNotes(pending.taskId, user.viewer),
+  ]);
+  const note = task > 0 ? notes.find((item) => item.id === pending.note?.id) : undefined;
+  const unrelated =
+    Boolean(message.forward_origin) || !text || !looksLikeEdit(note?.body ?? "", text);
+  if (!direct && !confirmed && unrelated) {
+    stopWaiting(pending);
+    return false;
+  }
+  if (!note) {
+    stopWaiting(pending);
+    await say(task > 0 ? "Этого текста в задаче уже нет." : "Эта задача вам недоступна.");
+    return true;
+  }
+
+  pending.expiresAt = Date.now() + WAIT_MS;
+  if (!text) {
+    await say("Пришлите исправленный текст сообщением. Передумали — напишите «отмена».");
+    return true;
+  }
+
+  const result = correct(note.body, text);
+  if (result.body.length > NOTE_MAX_LENGTH) {
+    pending.mutedUntil = Date.now() + SPLIT_TAIL_MS;
+    await say(
+      `Текст длиннее ${NOTE_MAX_LENGTH} знаков, в задачу он не поместится. Сократите и пришлите ещё раз — прежний пока на месте.`,
+    );
+    return true;
+  }
+  if (!confirmed && losesText(note.body, text)) {
+    pending.proposed = text;
+    await say(
+      "Это заменит <b>весь</b> текст задачи, а он был длиннее или совсем другим. Так и задумано — напишите «да». Нужно поправить пару слов — пришлите их так: <code>было -&gt; стало</code>",
+    );
+    return true;
+  }
+  const missing =
+    result.kind === "pairs" && result.missing.length > 0
+      ? `Не нашёл в тексте: ${result.missing.map((word) => `«${escapeHtml(word)}»`).join(", ")}. Слово пишите ровно так, как оно стоит в тексте.`
+      : null;
+  if (result.kind === "pairs" && result.done.length === 0) {
+    await say(missing!);
+    return true;
+  }
+  if (editableText(result.body) === editableText(note.body)) {
+    stopWaiting(pending);
+    await say("Текст тот же, ничего не поменял.");
+    return true;
+  }
+
+  // Условие на прежний текст: правка из двух мест сразу не должна молча затереть одну из них.
+  const { count } = await prisma.note.updateMany({
+    where: { id: note.id, body: note.body },
+    data: { body: result.body },
+  });
+  if (count === 0) {
+    stopWaiting(pending);
+    await say("Текст только что изменили. Откройте «Редактировать» ещё раз.");
+    return true;
+  }
+  stopWaiting(pending);
+  await auditAs(
+    user.viewer.id,
+    {
+      entity: "tasks",
+      entityId: pending.taskId,
+      action: "update",
+      diff: { via: "telegram", fields: ["note"], noteId: note.id },
+    },
+    log,
+  );
+
+  const lines =
+    result.kind === "pairs"
+      ? result.done.map(
+          (pair) =>
+            `📝 «${escapeHtml(pair.from)}» → «${escapeHtml(pair.to)}»${pair.count > 1 ? `, мест: ${pair.count}` : ""}`,
+        )
+      : ["📝 Текст исправлен"];
+  if (missing) lines.push(`⚠️ ${missing}`);
+  await Promise.all([
+    say(lines.join("\n")),
+    refreshTaskMessage({
+      ...pending.source,
+      taskId: pending.taskId,
+      footer: `📝 Текст исправлен · ${escapeHtml(user.name)}`,
     }).catch((cause: unknown) =>
       log.warn({ err: cause }, "сообщение о задаче не обновилось"),
     ),
@@ -261,11 +431,10 @@ async function consumeFile(
   user: TeamUser,
   log: Log,
 ): Promise<boolean> {
-  const key = keyOf(pending.chatId, pending.telegramId);
   if (files.length === 0) {
     // Один раз напоминаем, на второе сообщение без файла — отпускаем: человек передумал.
     if (pending.reminded) {
-      waiting.delete(key);
+      stopWaiting(pending);
       return false;
     }
     pending.reminded = true;
@@ -282,7 +451,7 @@ async function consumeFile(
     select: { id: true, parentId: true, title: true },
   });
   if (!task) {
-    waiting.delete(key);
+    stopWaiting(pending);
     await postMessage(pending.chatId, "Эта задача вам недоступна.", {
       replyTo: message.message_id,
     });
@@ -311,8 +480,7 @@ async function finishFiles(
   replyTo: number,
   log: Log,
 ): Promise<void> {
-  const key = keyOf(pending.chatId, pending.telegramId);
-  if (waiting.get(key) === pending) waiting.delete(key);
+  stopWaiting(pending);
 
   const lines =
     pending.saved > 0
@@ -325,7 +493,6 @@ async function finishFiles(
       : undefined,
     pending.saved > 0
       ? refreshTaskMessage({
-          chatId: pending.chatId,
           ...pending.source,
           taskId: pending.taskId,
           footer: `📎 Прикреплён файл · ${escapeHtml(user.name)}`,
@@ -343,7 +510,6 @@ async function consumeDue(
   user: TeamUser,
   log: Log,
 ): Promise<boolean> {
-  const key = keyOf(pending.chatId, pending.telegramId);
   const say = (reply: string) =>
     postMessage(pending.chatId, reply, { replyTo: message.message_id });
 
@@ -359,7 +525,7 @@ async function consumeDue(
     select: { dueAt: true },
   });
   if (!current) {
-    waiting.delete(key);
+    stopWaiting(pending);
     await say("Эта задача вам недоступна.");
     return true;
   }
@@ -386,7 +552,7 @@ async function consumeDue(
     return true;
   }
 
-  waiting.delete(key);
+  stopWaiting(pending);
   const result = await updateTask(user.viewer, pending.taskId, { dueAt: due });
   if (!result.ok) {
     await say(result.code === 404 ? "Эта задача вам недоступна." : result.error);
@@ -407,7 +573,7 @@ async function consumeDue(
       existing: result.existing,
       task: result.task,
       actor: { id: user.viewer.id, name: user.name },
-      source: { chatId: pending.chatId, messageId: pending.source.messageId },
+      source: pending.source,
     },
     log,
   );
@@ -416,7 +582,6 @@ async function consumeDue(
   await Promise.all([
     say(line),
     refreshTaskMessage({
-      chatId: pending.chatId,
       ...pending.source,
       taskId: pending.taskId,
       footer: `${line} · ${escapeHtml(user.name)}`,
