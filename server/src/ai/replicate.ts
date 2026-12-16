@@ -1,4 +1,5 @@
 import { env } from "../env.js";
+import { shareAudio } from "./audio-share.js";
 
 /**
  * Тонкая обёртка над HTTP API Replicate, как и над Bot API: нужен ровно один вызов —
@@ -344,8 +345,9 @@ export async function complete(prompt: string, maxTokens: number): Promise<strin
  * путает русский с украинским и болгарским. `hint` — словарь команды, проекты и имена
  * (`speechHint`): Whisper пишет слова так, как увидел их в подсказке.
  *
- * Файл уходит в теле запроса (data URI). Replicate советует так передавать файлы до 1 МБ:
- * голосовое в телеграме — это около 6 минут речи.
+ * Файл Replicate забирает по ссылке с нашего API (`shareAudio`): большие запросы с VPS к
+ * Replicate застревают. Без публичного адреса, то есть локально, он уходит в теле запроса
+ * (data URI); Replicate советует так передавать файлы до 1 МБ, это около 6 минут речи.
  *
  * Основная модель — WhisperX (`victor-upmeet/whisperx`, `REPLICATE_WHISPERX_VERSION`): тот
  * же Whisper large-v3, но с поиском по пучку, а не жадным выбором слова, с отсечением
@@ -363,8 +365,9 @@ export async function complete(prompt: string, maxTokens: number): Promise<strin
  * отвечает за 1–3 с. Последней остаётся `openai/whisper` (`REPLICATE_WHISPER_VERSION`):
  * до неё доходит, только если не ответили обе.
  *
- * Дальше по цепочке ведут сбой у Replicate, снятая модель, истёкшее ожидание и пустой
- * ответ WhisperX (отсечение тишины могло съесть тихую речь). Отказ по ключу или деньгам
+ * Дальше по цепочке ведут сбой у Replicate, снятая модель, истёкшее ожидание, отвергнутый
+ * запрос (400, 413, 422: у следующей модели другие поля и другой сервер) и пустой ответ
+ * WhisperX (отсечение тишины могло съесть тихую речь). Отказ по ключу или деньгам
  * (401–403) не ведёт: у следующей модели было бы то же самое.
  */
 export async function transcribe(
@@ -372,15 +375,25 @@ export async function transcribe(
   mime: string,
   hint: string,
 ): Promise<string> {
-  const data = `data:${mime};base64,${audio.toString("base64")}`;
-  const precise = whisperxVersion();
-  if (!precise) return dropHallucinations(await transcribeBackup(data, hint));
+  const link = shareAudio(audio, mime);
+  const source = link?.url ?? `data:${mime};base64,${audio.toString("base64")}`;
+  try {
+    return dropHallucinations(await recognize(source, hint));
+  } finally {
+    link?.release();
+  }
+}
 
-  const first = runWhisperX(precise, data, hint);
+/** Гонка моделей; `source` — ссылка на аудио или data URI. */
+async function recognize(source: string, hint: string): Promise<string> {
+  const precise = whisperxVersion();
+  if (!precise) return transcribeBackup(source, hint);
+
+  const first = runWhisperX(precise, source, hint);
   // Проигравшая гонку модель может упасть позже, когда её уже никто не ждёт.
   first.catch(() => {});
   const early = await settledWithin(first, HEDGE_MS);
-  if (early?.ok) return dropHallucinations(early.value);
+  if (early?.ok) return early.value;
   if (early && !passesOn(early.error)) throw early.error;
   modelLog?.warn(
     early ? { reason: errorText(early.error) } : { waitedMs: HEDGE_MS },
@@ -388,8 +401,8 @@ export async function transcribe(
       ? "WhisperX не расшифровала, беру быструю сборку"
       : "WhisperX не ответила быстро, запускаю быструю сборку параллельно",
   );
-  const second = transcribeBackup(data, hint);
-  return dropHallucinations(await (early ? second : firstFulfilled([first, second])));
+  const second = transcribeBackup(source, hint);
+  return early ? second : firstFulfilled([first, second]);
 }
 
 /** Сколько WhisperX работает одна, прежде чем ей на подмогу запускается быстрая сборка. */
@@ -398,10 +411,14 @@ const HEDGE_MS = 12_000;
 /** WhisperX ничего не услышала: пробуем другую модель, а не отвечаем пустотой. */
 class NoSpeech extends Error {}
 
-async function runWhisperX(version: string, data: string, hint: string): Promise<string> {
+async function runWhisperX(
+  version: string,
+  source: string,
+  hint: string,
+): Promise<string> {
   const output = (await runPrediction(
     { version, name: "whisperx" },
-    { audio_file: data, language: "ru", initial_prompt: hint, temperature: 0 },
+    { audio_file: source, language: "ru", initial_prompt: hint, temperature: 0 },
     60_000,
   )) as { segments?: { text?: string }[] } | null;
   const text = (output?.segments ?? [])
@@ -414,13 +431,13 @@ async function runWhisperX(version: string, data: string, hint: string): Promise
 }
 
 /** Быстрая сборка, а если и она не ответила — `openai/whisper`. */
-async function transcribeBackup(data: string, hint: string): Promise<string> {
+async function transcribeBackup(source: string, hint: string): Promise<string> {
   const fast = fastWhisperVersion();
   if (fast) {
     try {
       const output = (await runPrediction(
         { version: fast, name: "incredibly-fast-whisper" },
-        { audio: data, task: "transcribe", language: "russian" },
+        { audio: source, task: "transcribe", language: "russian" },
         45_000,
       )) as { text?: string } | null;
       return output?.text?.trim() ?? "";
@@ -434,7 +451,7 @@ async function transcribeBackup(data: string, hint: string): Promise<string> {
   }
   const output = (await runPrediction(
     { version: env.REPLICATE_WHISPER_VERSION, name: "openai/whisper" },
-    { audio: data, language: "ru", transcription: "plain text", initial_prompt: hint },
+    { audio: source, language: "ru", transcription: "plain text", initial_prompt: hint },
     120_000,
   )) as { transcription?: string } | null;
   return output?.transcription?.trim() ?? "";
@@ -444,8 +461,7 @@ async function transcribeBackup(data: string, hint: string): Promise<string> {
 function passesOn(cause: unknown): boolean {
   return (
     cause instanceof NoSpeech ||
-    (cause instanceof ReplicateError &&
-      (cause.transient || cause.modelGone || cause.code === 408))
+    (cause instanceof ReplicateError && ![401, 402, 403].includes(cause.code))
   );
 }
 

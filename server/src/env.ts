@@ -100,6 +100,16 @@ const schema = z.object({
     .optional()
     .transform((value) => value?.trim() || undefined),
   /**
+   * Адрес этого API снаружи: по нему Replicate забирает голосовое (`ai/audio-share.ts`).
+   * На сервере его задаёт docker-compose.prod.yml из API_DOMAIN. Пусто — голосовое уходит
+   * в теле запроса.
+   */
+  API_PUBLIC_URL: z
+    .string()
+    .optional()
+    .transform((value) => value?.trim().replace(/\/$/, "") || undefined)
+    .pipe(z.string().url().optional()),
+  /**
    * Модели разбора: «владелец/имя» официальных моделей Replicate, можно несколько через
    * запятую — снятую бот пропустит и возьмёт следующую. Последними всегда идут
    * `DEFAULT_LLM_MODELS` из `ai/replicate.ts`. Не Claude, не GPT и не Gemini: у их владельцев

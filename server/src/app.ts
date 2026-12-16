@@ -3,6 +3,7 @@ import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
 import rateLimit from "@fastify/rate-limit";
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
+import { audioShareRoutes } from "./ai/audio-share.js";
 import { authRoutes } from "./auth/routes.js";
 import { twoFactorRoutes } from "./auth/two-factor.js";
 import { caseRoutes } from "./cases/routes.js";
@@ -82,6 +83,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(trashRoutes);
   await app.register(vaultRoutes);
   await app.register(telegramRoutes);
+  await app.register(audioShareRoutes);
 
   // CRM. Живёт в том же процессе и за той же авторизацией, что и контент сайта:
   // отдельный сервис потребовал бы второй копии сессий, ролей и журнала.

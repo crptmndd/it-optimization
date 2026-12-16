@@ -505,26 +505,110 @@ export async function getMe(): Promise<{ id: number; username?: string }> {
   return callBotApi("getMe");
 }
 
+/** Файл больше разрешённого: повторять скачивание незачем. */
+class FileTooBig extends Error {}
+
+/** Паузы перед второй и третьей попыткой скачать файл. */
+const DOWNLOAD_PAUSES_MS = [1_000, 3_000];
+/** Столько ждём следующий кусок файла: дольше значит, что соединение зависло. */
+const DOWNLOAD_IDLE_MS = 15_000;
+/** Потолок на одну попытку: 20 МБ через туннель идут долго, но не бесконечно. */
+const DOWNLOAD_TIMEOUT_MS = 60_000;
+
 /**
  * Файл из сообщения, например голосовое. Адрес скачивания содержит токен бота, поэтому
  * он не попадает ни в журнал, ни в текст ошибки, и наружу файл уходит только байтами.
+ *
+ * Попыток три. Раньше была одна, и через `fetch`, то есть каждый раз по новому соединению
+ * через туннель: одна заминка — и человек получал «Не смог расшифровать голосовое», хотя
+ * до расшифровки дело не доходило. Теперь файл идёт тем же агентом, что и остальные
+ * вызовы, по уже открытому соединению.
  */
 export async function downloadFile(fileId: string, maxBytes: number): Promise<Buffer> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await downloadOnce(fileId, maxBytes);
+    } catch (cause) {
+      const pause = DOWNLOAD_PAUSES_MS[attempt - 1];
+      if (pause === undefined || !worthRetry(cause)) throw cause;
+      slowLog?.warn(
+        { attempt, reason: cause instanceof Error ? cause.message : String(cause) },
+        "файл из телеграма не скачался, пробую ещё раз",
+      );
+      await new Promise((resolve) => setTimeout(resolve, pause));
+    }
+  }
+}
+
+/** Отказ телеграма (нет такого файла, слишком большой) повтор не исправит, сбой — да. */
+function worthRetry(cause: unknown): boolean {
+  if (cause instanceof FileTooBig) return false;
+  if (cause instanceof TelegramError) return cause.code === 429 || cause.code >= 500;
+  return true;
+}
+
+async function downloadOnce(fileId: string, maxBytes: number): Promise<Buffer> {
   const file = await callBotApi<{ file_path?: string; file_size?: number }>("getFile", {
     file_id: fileId,
   });
   if (!file.file_path) throw new Error("телеграм не отдал путь к файлу");
   if (file.file_size && file.file_size > maxBytes)
-    throw new Error("файл слишком большой");
+    throw new FileTooBig("файл слишком большой");
 
-  const response = await fetch(
-    `${API}/file/bot${env.TELEGRAM_BOT_TOKEN}/${file.file_path}`,
-    { signal: AbortSignal.timeout(60_000) },
+  const base = target.pathname.replace(/\/$/, "");
+  return getBytes(
+    `${base}/file/bot${env.TELEGRAM_BOT_TOKEN}/${file.file_path}`,
+    maxBytes,
   );
-  if (!response.ok) throw new Error(`файл не скачался: ${response.status}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > maxBytes) throw new Error("файл слишком большой");
-  return bytes;
+}
+
+function getBytes(path: string, maxBytes: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const request = transport.get({
+      protocol: target.protocol,
+      hostname: target.hostname,
+      port: target.port || undefined,
+      path,
+      agent,
+      signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+    });
+    let idle: NodeJS.Timeout;
+    const fail = (cause: Error) => {
+      clearTimeout(idle);
+      reject(cause);
+      request.destroy();
+    };
+    // Считается и время до соединения: зависало в туннеле как раз оно.
+    const touch = () => {
+      clearTimeout(idle);
+      idle = setTimeout(
+        () => fail(new Error("файл не скачался: телеграм замолчал")),
+        DOWNLOAD_IDLE_MS,
+      );
+    };
+    touch();
+    request.on("error", fail);
+    request.on("response", (response) => {
+      const status = response.statusCode ?? 0;
+      if (status !== 200) {
+        fail(new TelegramError(status, `файл не скачался: ${status}`));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let size = 0;
+      response.on("data", (chunk: Buffer) => {
+        touch();
+        size += chunk.length;
+        if (size > maxBytes) fail(new FileTooBig("файл слишком большой"));
+        else chunks.push(chunk);
+      });
+      response.on("error", fail);
+      response.on("end", () => {
+        clearTimeout(idle);
+        resolve(Buffer.concat(chunks));
+      });
+    });
+  });
 }
 
 /**
