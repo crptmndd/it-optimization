@@ -12,7 +12,9 @@ import {
 import { prisma } from "../../db.js";
 import { env } from "../../env.js";
 import { afterTaskUpdate } from "../after-update.js";
-import { isPrivateChat, mediaOf, taskKeyboard } from "../notifications.js";
+import { isPrivateChat } from "../notifications.js";
+import { touchTask } from "../task-live.js";
+import { mediaOf, taskKeyboard } from "../task-text.js";
 import type { TeamUser } from "../team-user.js";
 import { escapeHtml, postMessage } from "../telegram.js";
 import { formatDate } from "../zone.js";
@@ -176,6 +178,9 @@ export async function handleTaskReply(
   }
 
   const subtask = Boolean(task.parentId);
+  // Файлы, заметки и новые подзадачи ложатся в верхнюю задачу: своего окна у подзадачи нет.
+  const owner = task.parentId ?? task.id;
+  const who = escapeHtml(author.name);
   const lines: string[] = [];
   const problems: string[] = [];
 
@@ -202,14 +207,11 @@ export async function handleTaskReply(
     }
   }
 
-  // Своего окна у подзадачи нет: её файлы ложатся в задачу, где их увидят.
-  const files = await attachFiles(
-    task.parentId ?? task.id,
-    input.files,
-    author.viewer.id,
-    log,
-  );
-  if (files.saved > 0) lines.push(`📎 Прикреплено файлов: ${files.saved}`);
+  const files = await attachFiles(owner, input.files, author.viewer.id, log);
+  if (files.saved > 0) {
+    lines.push(`📎 Прикреплено файлов: ${files.saved}`);
+    touchTask(owner, log, `📎 Прикреплён файл · ${who}`);
+  }
   problems.push(...files.problems);
 
   // Заметка — слова человека, а не пересказ модели: в карточке должно остаться сказанное.
@@ -217,20 +219,11 @@ export async function handleTaskReply(
     const body = subtask
       ? `К подзадаче «${task.title}»: ${input.plain.trim()}`
       : input.plain.trim();
-    await createNote(
-      "task",
-      task.parentId ?? task.id,
-      author.viewer.id,
-      body.slice(0, NOTE_MAX_LENGTH),
-    );
+    await createNote("task", owner, author.viewer.id, body.slice(0, NOTE_MAX_LENGTH));
     lines.push(subtask ? "💬 Комментарий сохранён в задаче" : "💬 Комментарий сохранён");
     // Только с комментарием: «перенеси на пятницу» голосом — команда, слушать её незачем.
-    const voice = await attachFiles(
-      task.parentId ?? task.id,
-      input.recordings,
-      author.viewer.id,
-      log,
-    );
+    const voice = await attachFiles(owner, input.recordings, author.viewer.id, log);
+    touchTask(owner, log, `💬 Новая заметка · ${who}`);
     if (voice.saved > 0) lines.push("🎙 Голосовое сохранено");
     problems.push(...voice.problems);
   }
@@ -320,13 +313,12 @@ export async function handleTaskReply(
   }
 
   // Новая работа встаёт подзадачей верхней задачи: вложенность одна.
-  const parentId = task.parentId ?? task.id;
   for (const item of (parsed.subtasks ?? []).slice(0, 15)) {
     const itemTitle = clip(item.title, 300);
     if (!itemTitle) continue;
     const created = await createTask(author.viewer, {
       title: itemTitle,
-      parentId,
+      parentId: owner,
       developers: resolvePeople(item.assignees, context).developers,
     });
     if (!created.ok) {
@@ -348,6 +340,7 @@ export async function handleTaskReply(
       log,
     );
     lines.push(`🧩 Подзадача: ${escapeHtml(itemTitle)}`);
+    touchTask(owner, log, `🧩 Новая подзадача · ${who}`);
   }
 
   for (const problem of problems) lines.push(`⚠️ Не получилось: ${escapeHtml(problem)}`);
@@ -355,6 +348,6 @@ export async function handleTaskReply(
   if (lines.length === 0) return;
   await say(
     [`<b>${escapeHtml(current.title)}</b>`, ...lines].join("\n"),
-    taskKeyboard({ ...current, ...(await mediaOf(current.parentId ?? current.id)) }),
+    taskKeyboard({ ...current, ...(await mediaOf(owner)) }),
   );
 }

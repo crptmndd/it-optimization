@@ -329,34 +329,50 @@ model TeamMember {
 /// под случайным именем: исходное бывает каким угодно, и в путь его пускать нельзя.
 /// Отдаётся только через API тем, кому видна задача: в нём бывают данные клиентов.
 model TaskAttachment {
-  id          String   @id @default(uuid()) @db.Uuid
-  taskId      String   @map("task_id") @db.Uuid
-  task        Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  id             String   @id @default(uuid()) @db.Uuid
+  taskId         String   @map("task_id") @db.Uuid
+  task           Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
   /// Имя для человека: под ним файл и скачивается.
-  fileName    String   @map("file_name")
-  mimeType    String   @map("mime_type")
-  size        Int
+  fileName       String   @map("file_name")
+  mimeType       String   @map("mime_type")
+  size           Int
   /// Имя на диске. Уникально, поэтому запись и файл однозначно находят друг друга.
-  storageKey  String   @unique @map("storage_key")
-  createdById String?  @map("created_by_id") @db.Uuid
-  createdBy   User?    @relation("AttachmentAuthor", fields: [createdById], references: [id], onDelete: SetNull)
-  createdAt   DateTime @default(now()) @map("created_at")
+  storageKey     String   @unique @map("storage_key")
+  /// Этот же файл на серверах телеграма и чем он там лежит (photo, voice_note…). С ним
+  /// сообщение о задаче правится без повторной загрузки файла, а голосовое остаётся
+  /// исходным, с дорожкой, которую записал сам человек. Пусто — бот загрузит и запомнит.
+  telegramFileId String?  @map("telegram_file_id")
+  telegramKind   String?  @map("telegram_kind")
+  createdById    String?  @map("created_by_id") @db.Uuid
+  createdBy      User?    @relation("AttachmentAuthor", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt      DateTime @default(now()) @map("created_at")
 
   @@index([taskId])
   @@map("task_attachments")
 }
 
-/// Сообщение бота автору задачи «выполнено, проверьте». Хранится, чтобы перерисовать его, когда
-/// задачу вернут в работу, проверят или отменят: иначе у админа висела бы кнопка
-/// «Проверено» под задачей, которая уже снова в работе. В базе, а не в памяти: проверка
-/// ждёт часами, а перезапуск API при выкате стёр бы всё, что ждёт.
-model TaskReviewMessage {
-  id        String   @id @default(uuid()) @db.Uuid
-  taskId    String   @map("task_id") @db.Uuid
-  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
-  chatId    String   @map("chat_id")
-  messageId Int      @map("message_id")
-  createdAt DateTime @default(now()) @map("created_at")
+/// Сообщение бота о задаче в личном чате. Хранится, чтобы правка задачи исправляла само
+/// сообщение: поменяли срок в CRM, дописали заметку, приложили скриншот, вернули в работу —
+/// и в телеграме видно то же самое. В базе, а не в памяти: задача живёт днями, а перезапуск
+/// API при выкате стёр бы всё. Таблица называется по первому такому сообщению, «на
+/// проверку»: новое имя сломало бы откат API.
+model TaskMessage {
+  id          String   @id @default(uuid()) @db.Uuid
+  taskId      String   @map("task_id") @db.Uuid
+  task        Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  chatId      String   @map("chat_id")
+  messageId   Int      @map("message_id")
+  /// Вид сообщения: карточка, уведомление, задача из списка (`ViewKind` в task-view.ts).
+  view        String   @default("n")
+  /// Строка над задачей («Выполнено — проверьте») и статус, при котором она верна.
+  intro       String?
+  introStatus String?  @map("intro_status")
+  /// Строка под задачей: кто и что сделал последним.
+  footer      String?
+  /// Когда начали рисовать то, что в нём сейчас. Правка раньше этого в нём уже видна, и
+  /// второй раз его не трогают: иначе закрылось бы меню, открытое после правки.
+  shownAt     DateTime @default(now()) @map("shown_at")
+  createdAt   DateTime @default(now()) @map("created_at")
 
   @@unique([chatId, messageId])
   @@index([taskId])
@@ -730,9 +746,9 @@ model Task {
   createdById String?  @map("created_by_id") @db.Uuid
   createdBy   User?    @relation("TaskAuthor", fields: [createdById], references: [id], onDelete: SetNull)
 
-  attachments    TaskAttachment[]
-  /// Сообщения админам «на проверку», см. `TaskReviewMessage`.
-  reviewMessages TaskReviewMessage[]
+  attachments TaskAttachment[]
+  /// Сообщения бота об этой задаче, см. `TaskMessage`.
+  messages    TaskMessage[]
 
   dueAt       DateTime? @map("due_at")
   completedAt DateTime? @map("completed_at")

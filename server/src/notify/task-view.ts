@@ -1,24 +1,18 @@
 import type { Prisma } from "@prisma/client";
 import { SUBTASK_ORDER, TASK_RELATIONS } from "../crm/tasks/dto.js";
 import { prisma } from "../db.js";
-import { env } from "../env.js";
-import { loadCardTask, renderCard } from "./intake/cards.js";
+import { loadCardTask, renderCard } from "./intake/card-view.js";
 import type { ListKind } from "./my-tasks.js";
-import {
-  mediaOf,
-  notesBehindButton,
-  notesOf,
-  taskKeyboard,
-  taskMessage,
-  taskTail,
-} from "./notifications.js";
-import { editMessage, escapeHtml, type Keyboard } from "./telegram.js";
+import { taskScreen, type Screen } from "./task-screen.js";
+import { taskKeyboard } from "./task-text.js";
+import type { Keyboard } from "./telegram.js";
 
 /**
- * Сообщение о задаче в телеграме и его перерисовка после правки. Сообщения трёх видов:
- * карточка поставленной задачи (с «Исполнителями» и «Отменить»), задача, открытая из
- * списка (с проектом и «Назад»), и уведомление (по шаблону владельца, без проекта).
- * Различаются они кнопками самого сообщения, поэтому перерисовка смотрит на них.
+ * Сообщение о задаче в телеграме бывает трёх видов: карточка поставленной задачи (с
+ * «Исполнителями» и «Отменить»), задача, открытая из списка (с проектом и «Назад»), и
+ * уведомление (по шаблону владельца, без проекта). Различаются они кнопками самого
+ * сообщения, поэтому перерисовка после нажатия смотрит на них. Как сообщение выглядит,
+ * решает `task-screen.ts`, а помнит и исправляет его `task-live.ts`.
  */
 
 export const TASK_VIEW = {
@@ -34,37 +28,36 @@ export const TASK_VIEW = {
 
 export type ViewTask = Prisma.TaskGetPayload<{ include: typeof TASK_VIEW }>;
 
+/** Строки вокруг задачи: что случилось до и после неё. */
+export interface Around {
+  intro?: string | null;
+  /** Статус, при котором верна `intro`: «Выполнено — проверьте» не про задачу в работе. */
+  introStatus?: string | null;
+  footer?: string | null;
+}
+
 /**
  * Задача тем же видом, что и уведомление о ней, плюс строка о последнем действии.
  * Проект показывается только в задаче из списка: в уведомлении его нет по шаблону
  * владельца, и перерисовка не должна его туда добавлять.
  */
-export async function renderTask(
+export function renderTask(
   task: ViewTask,
-  options: { footer?: string; project?: boolean; back?: ListKind } = {},
-): Promise<{ text: string; keyboard: Keyboard }> {
-  const notes = await notesOf(task);
-  const lines = [
-    taskMessage({
-      task,
-      notes,
-      people: task.developers.map(escapeHtml),
-      timeZone: env.TIMEZONE,
-    }),
-  ];
-  if (options.project && task.project) {
-    lines.push(`📁 Проект: ${escapeHtml(task.project.title)}`);
-  }
-  const media = await mediaOf(task.parent?.id ?? task.id);
-  lines.push(...taskTail(media.files, task.subtasks));
-  if (options.footer) lines.push("", options.footer);
-  const keyboard = taskKeyboard({
-    ...task,
-    ...media,
-    notes: notesBehindButton(notes, env.TIMEZONE),
+  options: Around & { back?: ListKind } = {},
+): Promise<Screen> {
+  const { back } = options;
+  const introHolds = task.status === options.introStatus && !task.archivedAt;
+  return taskScreen({
+    task,
+    intro: introHolds ? options.intro : null,
+    footer: options.footer,
+    project: Boolean(back),
+    keyboard: (hidden) => {
+      const keyboard = taskKeyboard({ ...task, ...hidden });
+      if (back) withBack(keyboard, back);
+      return keyboard;
+    },
   });
-  if (options.back) withBack(keyboard, options.back);
-  return { text: lines.join("\n"), keyboard };
 }
 
 /**
@@ -122,32 +115,16 @@ export function viewOf(markup: SentMarkup | undefined, text?: string): ViewKind 
 export async function renderView(
   taskId: string,
   view: ViewKind,
-  footer?: string,
-): Promise<{ text: string; keyboard: Keyboard } | null> {
+  around: Around = {},
+): Promise<Screen | null> {
   if (view === "c") {
     const card = await loadCardTask(taskId);
-    return card ? renderCard(card, "main", footer ? [footer] : []) : null;
+    return card ? renderCard(card, "main", around.footer) : null;
   }
   const fresh = await prisma.task.findUnique({
     where: { id: taskId },
     include: TASK_VIEW,
   });
   if (!fresh) return null;
-  const list = view === "n" ? undefined : view;
-  return renderTask(fresh, { footer, project: Boolean(list), back: list });
-}
-
-/**
- * Перерисовать сообщение о задаче после правки, сохранив его вид. Строка о действии
- * встаёт вниз.
- */
-export async function refreshTaskMessage(input: {
-  chatId: string;
-  messageId: number;
-  view: ViewKind;
-  taskId: string;
-  footer?: string;
-}): Promise<void> {
-  const view = await renderView(input.taskId, input.view, input.footer);
-  if (view) await editMessage(input.chatId, input.messageId, view.text, view.keyboard);
+  return renderTask(fresh, { ...around, back: view === "n" ? undefined : view });
 }

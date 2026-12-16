@@ -9,6 +9,7 @@ import {
   notifyNewProjectInBackground,
   notifyProjectAssignedInBackground,
 } from "../../notify/notifications.js";
+import { touchProjectTasks } from "../../notify/task-live.js";
 import { projectScope } from "../access.js";
 import { placeCard } from "../columns/columns.js";
 import { invalidInput } from "../http.js";
@@ -463,6 +464,7 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
       action: "delete",
       diff: { title: project.title, status: project.status },
     });
+    await touchProjectTasks(project.id, request.log);
 
     return reply.code(204).send();
   });

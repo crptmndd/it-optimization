@@ -1,8 +1,9 @@
 import { readFile } from "node:fs/promises";
 import type { TaskAttachment } from "@prisma/client";
 import { ONLY_AUDIO, ONLY_FILES } from "../crm/tasks/attachment-dto.js";
-import { attachmentPath } from "../crm/tasks/attachments.js";
+import { attachmentPath } from "../crm/tasks/attachment-path.js";
 import { prisma } from "../db.js";
+import { mediaKind, oggSeconds } from "./task-media.js";
 import {
   escapeHtml,
   postMessage,
@@ -12,9 +13,9 @@ import {
 } from "./telegram.js";
 
 /**
- * «🗂 Файлы» под задачей: бот присылает её скриншоты и документы в чат. Без этого файлы,
- * приложенные к задаче, были видны только в CRM, а в телеграме — одна строка «📎 Файлов:
- * 3», и за скриншотом бага приходилось идти в браузер.
+ * «🗂 Файлы» под задачей: бот присылает её скриншоты и документы отдельными сообщениями.
+ * Обычно они стоят в самом сообщении о задаче (`task-screen.ts`), а кнопка нужна там, где
+ * его показать нельзя: в общем чате, в обычном тексте и когда файлов слишком много.
  *
  * Картинки и видео уходят альбомами, чтобы их листать, а не открывать по одному;
  * остальное — документами. Телеграм принимает в альбоме до десяти файлов, а картинку как
@@ -28,15 +29,12 @@ interface Log {
 const ALBUM = 10;
 /** Сколько везти одним запросом: альбом из десяти видео целиком лёг бы в память. */
 const BATCH_BYTES = 30 * 1024 * 1024;
-const PHOTO_BYTES = 10 * 1024 * 1024;
 /** Больше ботам загружать нельзя вовсе. */
 const DOCUMENT_BYTES = 50 * 1024 * 1024;
-const PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 function kindOf(row: TaskAttachment): OutgoingMedia["kind"] {
-  if (PHOTO_TYPES.has(row.mimeType) && row.size <= PHOTO_BYTES) return "photo";
-  if (row.mimeType === "video/mp4") return "video";
-  return "document";
+  const kind = mediaKind(row);
+  return kind === "photo" || kind === "video" ? kind : "document";
 }
 
 /** Куски не длиннее альбома и не тяжелее `BATCH_BYTES`, порядок сохраняется. */
@@ -148,24 +146,11 @@ export async function sendTaskFiles(
   return { sent, failed };
 }
 
-/**
- * Длина записи в Ogg Opus: последняя страница несёт номер последнего отсчёта, а их всегда
- * 48 000 в секунду. Не Ogg или битый файл — без длины, телеграм разберётся сам.
- */
-export function oggSeconds(bytes: Buffer): number | undefined {
-  const page = bytes.lastIndexOf("OggS");
-  if (page < 0 || page + 14 > bytes.length) return undefined;
-  const samples = bytes.readBigUInt64LE(page + 6);
-  const seconds = Math.round(Number(samples) / 48_000);
-  return seconds > 0 && seconds < 24 * 60 * 60 ? seconds : undefined;
-}
-
 /** Голосовым телеграм показывает только Ogg, mp3 и m4a он играет как музыку. */
-function soundKind(mimeType: string): OutgoingMedia["kind"] {
-  if (mimeType === "audio/ogg") return "voice";
-  return ["audio/mpeg", "audio/mp4", "audio/x-m4a"].includes(mimeType)
-    ? "audio"
-    : "document";
+function soundKind(row: TaskAttachment): OutgoingMedia["kind"] {
+  const kind = mediaKind(row);
+  if (kind === "voice_note") return "voice";
+  return kind === "audio" ? "audio" : "document";
 }
 
 /**
@@ -184,7 +169,7 @@ export async function sendTaskVoices(
   let caption: string | undefined = `🎙 <b>${escapeHtml(input.title)}</b>`;
 
   for (const row of rows) {
-    const [loaded] = await load([row], () => soundKind(row.mimeType), failed);
+    const [loaded] = await load([row], soundKind, failed);
     if (!loaded) continue;
     const { item } = loaded;
     if (item.kind === "voice") item.duration = oggSeconds(item.bytes);

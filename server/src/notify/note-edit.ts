@@ -1,7 +1,7 @@
 import type { Viewer } from "../crm/access.js";
 import { editableBy } from "../crm/notes.js";
 import { prisma } from "../db.js";
-import { VOICE_NOTE_FIXED_MARK, VOICE_NOTE_MARK } from "./notifications.js";
+import { VOICE_NOTE_FIXED_MARK, VOICE_NOTE_MARK } from "./task-text.js";
 
 /**
  * «📝 Исправить текст» в меню «✏️ Редактировать»: правка заметки, которая уже стоит в

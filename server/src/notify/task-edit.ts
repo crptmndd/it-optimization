@@ -12,10 +12,13 @@ import { loadPeople } from "./intake/parse.js";
 import { afterTaskUpdate } from "./after-update.js";
 import { ONLY_FILES } from "../crm/tasks/attachment-dto.js";
 import { editableNotes, editableText } from "./note-edit.js";
-import { countFiles, isPrivateChat, isVoiceNote } from "./notifications.js";
+import { isPrivateChat } from "./notifications.js";
 import { askForInput } from "./pending.js";
+import { inOrder, markShown, refreshTaskMessage, touchTask } from "./task-live.js";
+import { isPicture } from "./task-media.js";
+import { showScreen, withKeyboard, type Screen } from "./task-screen.js";
+import { countFiles, isVoiceNote } from "./task-text.js";
 import {
-  refreshTaskMessage,
   renderView,
   viewKindOf,
   viewOf,
@@ -25,7 +28,6 @@ import {
 import type { TeamUser } from "./team-user.js";
 import {
   answerCallback,
-  editMessage,
   escapeHtml,
   type InlineButton,
   type Keyboard,
@@ -97,69 +99,66 @@ function loadTask(id: string, presser: TeamUser) {
   });
 }
 
-/** Задача в своём виде и строка о том, что сейчас выбирают. */
-async function framed(taskId: string, view: ViewKind, hint: string): Promise<string> {
-  const rendered = await renderView(taskId, view);
-  return rendered ? `${rendered.text}\n\n${hint}` : hint;
+/** Задача в своём виде, строка о том, что сейчас выбирают, и кнопки выбора под ней. */
+async function menuOf(
+  taskId: string,
+  view: ViewKind,
+  hint: string,
+  keyboard: Keyboard,
+): Promise<Screen> {
+  const screen = await renderView(taskId, view, { footer: hint });
+  return screen ? withKeyboard(screen, keyboard) : { text: hint, keyboard };
 }
 
 async function mainMenu(
   task: EditTask,
   view: ViewKind,
   presser: TeamUser,
-): Promise<Menu> {
+): Promise<Screen> {
   const id = task.id;
   const [files, notes] = await Promise.all([
     countFiles(id),
     editableNotes(id, presser.viewer),
   ]);
   const voice = notes.length > 0 && notes.every((note) => isVoiceNote(note.body));
-  return {
-    text: await framed(id, view, "✏️ <b>Что изменить?</b>"),
-    keyboard: [
-      ...(notes.length > 0
-        ? [
-            [
-              {
-                text: voice ? "🎙 Исправить расшифровку" : "📝 Исправить текст",
-                callback_data: data("text", view, id),
-              },
-            ],
-          ]
-        : []),
-      [
-        { text: "✏️ Название", callback_data: data("title", view, id) },
-        {
-          text: notes.length > 0 ? "💬 Дописать" : "💬 Описание",
-          callback_data: data("note", view, id),
-        },
-      ],
-      [
-        { text: "⚡ Важность", callback_data: data("prio", view, id) },
-        { text: "📅 Срок", callback_data: data("due", view, id) },
-      ],
-      [
-        { text: "👤 Исполнители", callback_data: data("ppl", view, id) },
-        { text: "📁 Проект", callback_data: data("proj", view, id) },
-      ],
-      ...(files > 0
-        ? [
-            [
-              {
-                text: `🗑 Удалить файлы (${files})`,
-                callback_data: data("files", view, id),
-              },
-            ],
-          ]
-        : []),
-      [{ text: "⬅️ Назад", callback_data: data("back", view, id) }],
+  return menuOf(id, view, "✏️ <b>Что изменить?</b>", [
+    ...(notes.length > 0
+      ? [
+          [
+            {
+              text: voice ? "🎙 Исправить расшифровку" : "📝 Исправить текст",
+              callback_data: data("text", view, id),
+            },
+          ],
+        ]
+      : []),
+    [
+      { text: "✏️ Название", callback_data: data("title", view, id) },
+      {
+        text: notes.length > 0 ? "💬 Дописать" : "💬 Описание",
+        callback_data: data("note", view, id),
+      },
     ],
-  };
-}
-
-interface Menu {
-  text: string;
-  keyboard: Keyboard;
+    [
+      { text: "⚡ Важность", callback_data: data("prio", view, id) },
+      { text: "📅 Срок", callback_data: data("due", view, id) },
+    ],
+    [
+      { text: "👤 Исполнители", callback_data: data("ppl", view, id) },
+      { text: "📁 Проект", callback_data: data("proj", view, id) },
+    ],
+    ...(files > 0
+      ? [
+          [
+            {
+              text: `🗑 Удалить файлы (${files})`,
+              callback_data: data("files", view, id),
+            },
+          ],
+        ]
+      : []),
+    [{ text: "⬅️ Назад", callback_data: data("back", view, id) }],
+  ]);
 }
 
 /** Заметок несколько — сначала выбирают, какую исправить. Сверху свежие, как в сообщении. */
@@ -167,7 +166,7 @@ async function notesMenu(
   taskId: string,
   view: ViewKind,
   notes: Awaited<ReturnType<typeof editableNotes>>,
-): Promise<Menu> {
+): Promise<Screen> {
   const options = notes.map((note) => {
     const who = [
       note.author?.name?.trim(),
@@ -181,27 +180,21 @@ async function notesMenu(
       callback_data: data("nt", view, taskId, shortKey(note.id)),
     };
   });
-  return {
-    text: await framed(taskId, view, "📝 <b>Какой текст исправить?</b>"),
-    keyboard: [
-      ...rows(options, 1),
-      [{ text: "⬅️ Назад", callback_data: data("menu", view, taskId) }],
-    ],
-  };
+  return menuOf(taskId, view, "📝 <b>Какой текст исправить?</b>", [
+    ...rows(options, 1),
+    [{ text: "⬅️ Назад", callback_data: data("menu", view, taskId) }],
+  ]);
 }
 
-async function priorityMenu(task: EditTask, view: ViewKind): Promise<Menu> {
+async function priorityMenu(task: EditTask, view: ViewKind): Promise<Screen> {
   const options = PRIORITIES.map((priority) => ({
     text: `${task.priority === priority.value ? "✓ " : ""}${priority.label}`,
     callback_data: data("ps", view, task.id, priority.code),
   }));
-  return {
-    text: await framed(task.id, view, "⚡ <b>Важность</b>"),
-    keyboard: [
-      ...rows(options, 2),
-      [{ text: "⬅️ Назад", callback_data: data("menu", view, task.id) }],
-    ],
-  };
+  return menuOf(task.id, view, "⚡ <b>Важность</b>", [
+    ...rows(options, 2),
+    [{ text: "⬅️ Назад", callback_data: data("menu", view, task.id) }],
+  ]);
 }
 
 /** Команда и те, кто уже на задаче: отключённого можно снять, но не поставить. */
@@ -214,22 +207,15 @@ async function peopleOf(task: EditTask): Promise<string[]> {
   ];
 }
 
-async function peopleMenu(task: EditTask, view: ViewKind): Promise<Menu> {
+async function peopleMenu(task: EditTask, view: ViewKind): Promise<Screen> {
   const people = (await peopleOf(task)).map((name) => ({
     text: `${task.developers.includes(name) ? "✅ " : ""}${name}`,
     callback_data: data("pt", view, task.id, shortKey(name)),
   }));
-  return {
-    text: await framed(
-      task.id,
-      view,
-      "👤 <b>Исполнители</b>: отметьте, сохраняется сразу.",
-    ),
-    keyboard: [
-      ...rows(people, 2),
-      [{ text: "⬅️ Назад", callback_data: data("back", view, task.id) }],
-    ],
-  };
+  return menuOf(task.id, view, "👤 <b>Исполнители</b>: отметьте, сохраняется сразу.", [
+    ...rows(people, 2),
+    [{ text: "⬅️ Назад", callback_data: data("back", view, task.id) }],
+  ]);
 }
 
 /** Открытые проекты, видимые человеку, — те же, что в выпадающем списке формы. */
@@ -255,7 +241,7 @@ async function projectMenu(
   task: EditTask,
   view: ViewKind,
   presser: TeamUser,
-): Promise<Menu> {
+): Promise<Screen> {
   const projects = await projectsFor(presser);
   // Закрытый или архивный проект задачи в списке не стоит, но выбранным он показан.
   if (task.project && !projects.some((project) => project.id === task.project!.id)) {
@@ -269,13 +255,10 @@ async function projectMenu(
     text: `${task.projectId ? "" : "✓ "}Без проекта`,
     callback_data: data("pj", view, task.id, "none"),
   });
-  return {
-    text: await framed(task.id, view, "📁 <b>Проект</b>"),
-    keyboard: [
-      ...rows(options, 1),
-      [{ text: "⬅️ Назад", callback_data: data("menu", view, task.id) }],
-    ],
-  };
+  return menuOf(task.id, view, "📁 <b>Проект</b>", [
+    ...rows(options, 1),
+    [{ text: "⬅️ Назад", callback_data: data("menu", view, task.id) }],
+  ]);
 }
 
 /**
@@ -289,17 +272,19 @@ async function filesMenu(
   taskId: string,
   view: ViewKind,
   selected: Set<string>,
-): Promise<Menu | null> {
+): Promise<Screen | null> {
   const files = await prisma.taskAttachment.findMany({
     where: { taskId, ...ONLY_FILES },
     orderBy: { createdAt: "asc" },
-    select: { id: true, fileName: true, mimeType: true },
+    select: { id: true, fileName: true, mimeType: true, size: true, telegramKind: true },
   });
   if (files.length === 0) return null;
+  // Имена у присланных фото вроде «фото-1234.jpg»: по номеру картинку видно сразу.
+  let pictures = 0;
   const options = files.map((file) => {
     const key = shortKey(file.id);
     const on = selected.has(key);
-    const icon = file.mimeType.startsWith("image/") ? "🖼" : "📄";
+    const icon = isPicture(file) ? `🖼 ${(pictures += 1)}.` : "📄";
     return [
       {
         text: `${on ? "☑️" : "▫️"} ${icon} ${shorten(file.fileName)}`,
@@ -308,13 +293,11 @@ async function filesMenu(
     ];
   });
   const chosen = files.filter((file) => selected.has(shortKey(file.id))).length;
-  return {
-    text: await framed(
-      taskId,
-      view,
-      "🗑 <b>Удалить файлы</b>: отметьте ненужные и нажмите «Удалить выбранные». Посмотреть их — «🗂 Файлы» под задачей.",
-    ),
-    keyboard: [
+  return menuOf(
+    taskId,
+    view,
+    "🗑 <b>Удалить файлы</b>: отметьте ненужные и нажмите «Удалить выбранные». Картинки пронумерованы так, как стоят в сообщении.",
+    [
       ...options,
       [
         {
@@ -330,7 +313,7 @@ async function filesMenu(
       ],
       [{ text: "⬅️ Назад", callback_data: data("menu", view, taskId) }],
     ],
-  };
+  );
 }
 
 /** Отмеченные файлы — по кнопкам сообщения, на котором нажали. */
@@ -351,6 +334,7 @@ export async function handleEdit(
 ): Promise<void> {
   const message = query.message!;
   const chatId = String(message.chat.id);
+  const target = { chatId, messageId: message.message_id };
   const parts = (query.data ?? "").split(":");
   const action = parts[1] ?? "";
   // `e:menu:<id>` — кнопка в самом сообщении о задаче, вид берётся из его кнопок.
@@ -373,10 +357,13 @@ export async function handleEdit(
 
   // Ответ на нажатие и правка сообщения — одновременно: по очереди нажатие ждало бы два
   // пути до телеграма и обратно.
-  const show = async (menu: Menu, toast?: string) => {
+  const show = async (menu: Screen, toast?: string) => {
     await Promise.all([
       answerCallback(query.id, toast),
-      editMessage(chatId, message.message_id, menu.text, menu.keyboard),
+      inOrder(target, async () => {
+        await showScreen(chatId, target.messageId, menu, log);
+        await markShown(target);
+      }),
     ]);
   };
 
@@ -410,22 +397,25 @@ export async function handleEdit(
           existing: result.existing,
           task: result.task,
           actor: { id: presser.viewer.id, name: presser.name },
-          source: { chatId, messageId: message.message_id },
         },
         log,
       );
+    } else {
+      touchTask(task.id, log);
     }
     if (footer) {
       await Promise.all([
         audited,
         answerCallback(query.id),
-        refreshTaskMessage({
-          chatId,
-          messageId: message.message_id,
-          view,
-          taskId: task.id,
-          footer: `${footer} · ${escapeHtml(presser.name)}`,
-        }),
+        refreshTaskMessage(
+          {
+            ...target,
+            view,
+            taskId: task.id,
+            footer: `${footer} · ${escapeHtml(presser.name)}`,
+          },
+          log,
+        ),
       ]);
     } else {
       await audited;
@@ -442,6 +432,8 @@ export async function handleEdit(
         ? show(menu, "Эти файлы уже удалены")
         : noFiles("Файлов у задачи уже нет");
     }
+    const footer = `🗑 Удалено файлов: ${removed.length} · ${escapeHtml(presser.name)}`;
+    touchTask(task.id, log, footer);
     await Promise.all([
       auditAs(
         presser.viewer.id,
@@ -454,13 +446,7 @@ export async function handleEdit(
         log,
       ),
       answerCallback(query.id, `Удалено файлов: ${removed.length}`),
-      refreshTaskMessage({
-        chatId,
-        messageId: message.message_id,
-        view,
-        taskId: task.id,
-        footer: `🗑 Удалено файлов: ${removed.length} · ${escapeHtml(presser.name)}`,
-      }),
+      refreshTaskMessage({ ...target, view, taskId: task.id, footer }, log),
     ]);
   };
 
@@ -494,17 +480,17 @@ export async function handleEdit(
     case "fa": {
       const count = await countFiles(task.id);
       if (count === 0) return noFiles("Файлов у задачи уже нет");
-      return show({
-        text: await framed(
+      return show(
+        await menuOf(
           task.id,
           view,
           `🗑 <b>Удалить все файлы задачи (${count})?</b> Вернуть их будет нельзя.`,
+          [
+            [{ text: "🗑 Да, удалить все", callback_data: data("fy", view, task.id) }],
+            [{ text: "⬅️ Назад", callback_data: data("files", view, task.id) }],
+          ],
         ),
-        keyboard: [
-          [{ text: "🗑 Да, удалить все", callback_data: data("fy", view, task.id) }],
-          [{ text: "⬅️ Назад", callback_data: data("files", view, task.id) }],
-        ],
-      });
+      );
     }
     case "fy": {
       const files = await prisma.taskAttachment.findMany({
@@ -517,12 +503,7 @@ export async function handleEdit(
     case "back":
       await Promise.all([
         answerCallback(query.id),
-        refreshTaskMessage({
-          chatId,
-          messageId: message.message_id,
-          view,
-          taskId: task.id,
-        }),
+        refreshTaskMessage({ ...target, view, taskId: task.id }, log),
       ]);
       return;
     case "title":

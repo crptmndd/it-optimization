@@ -1,5 +1,5 @@
 import type { Note, Prisma, User } from "@prisma/client";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { requireTeam } from "../auth/guard.js";
 import type { AuthenticatedUser } from "../auth/session.js";
@@ -167,6 +167,8 @@ export const createNoteBody = z.object({
  * Права передаются снаружи и обязательны: заметки клиентов только у админа, а к
  * проекту или задаче пишет и сотрудник. Значение по умолчанию стало бы дырой, через
  * которую он комментирует чужие разделы.
+ *
+ * `created` — что сделать после записи: задача исправляет сообщения бота о себе.
  */
 export async function noteRoutesFor(
   app: FastifyInstance,
@@ -175,6 +177,7 @@ export async function noteRoutesFor(
   exists: (id: string, viewer: AuthenticatedUser) => Promise<boolean>,
   notFound: string,
   guard: typeof requireTeam,
+  created?: (id: string, request: FastifyRequest) => void,
 ): Promise<void> {
   const params = z.object({ id: z.string().uuid() });
 
@@ -195,6 +198,7 @@ export async function noteRoutesFor(
       request.user!.id,
       parsed.data.body,
     );
+    created?.(parsedParams.data.id, request);
     return reply.code(201).send({ note });
   });
 }

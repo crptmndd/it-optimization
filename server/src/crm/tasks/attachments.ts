@@ -1,17 +1,22 @@
 import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdir, readdir, stat, unlink, writeFile } from "node:fs/promises";
-import { extname, join } from "node:path";
+import { extname } from "node:path";
 import type { TaskAttachment } from "@prisma/client";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { audit } from "../../audit.js";
 import { requireTeam } from "../../auth/guard.js";
 import { prisma } from "../../db.js";
 import { env } from "../../env.js";
+import { actorName } from "../../notify/notifications.js";
+import { touchTask } from "../../notify/task-live.js";
+import { fileArrived } from "../../notify/task-notify.js";
+import { escapeHtml } from "../../notify/telegram.js";
 import type { Viewer } from "../access.js";
 import { invalidInput } from "../http.js";
 import { INLINE_TYPES, isAudio, toAttachmentDto } from "./attachment-dto.js";
+import { attachmentPath, attachmentsDirectory } from "./attachment-path.js";
 import { reachableTask } from "./service.js";
 
 /**
@@ -26,15 +31,6 @@ import { reachableTask } from "./service.js";
  */
 
 export const MAX_ATTACHMENTS = 50;
-
-function directory(): string {
-  return join(env.UPLOAD_DIR, "attachments");
-}
-
-/** Где на диске лежит файл вложения — для бота, который присылает файлы в чат. */
-export function attachmentPath(storageKey: string): string {
-  return join(directory(), storageKey);
-}
 
 const EXTENSIONS: Record<string, string> = {
   "image/png": ".png",
@@ -71,6 +67,8 @@ export async function saveAttachment(input: {
   mimeType: string;
   bytes: Buffer;
   createdById: string | null;
+  /** Пришёл из телеграма: там он уже лежит, и сообщения о задаче сошлются на него. */
+  telegram?: { fileId: string; kind: string };
 }): Promise<TaskAttachment> {
   const fileName = cleanName(input.fileName);
   // Без параметров: «audio/ogg; codecs=opus» — это тот же audio/ogg.
@@ -78,8 +76,8 @@ export async function saveAttachment(input: {
     input.mimeType.toLowerCase().split(";")[0]!.trim().slice(0, 100) ||
     "application/octet-stream";
   const storageKey = `${randomUUID()}${extensionOf(fileName, mimeType)}`;
-  await mkdir(directory(), { recursive: true });
-  const path = join(directory(), storageKey);
+  await mkdir(attachmentsDirectory(), { recursive: true });
+  const path = attachmentPath(storageKey);
   await writeFile(path, input.bytes);
   try {
     return await prisma.taskAttachment.create({
@@ -90,6 +88,8 @@ export async function saveAttachment(input: {
         size: input.bytes.length,
         storageKey,
         createdById: input.createdById,
+        telegramFileId: input.telegram?.fileId,
+        telegramKind: input.telegram?.kind,
       },
     });
   } catch (cause) {
@@ -107,7 +107,7 @@ export async function saveAttachment(input: {
 export async function purgeOrphanAttachments(): Promise<number> {
   let files: string[];
   try {
-    files = await readdir(directory());
+    files = await readdir(attachmentsDirectory());
   } catch {
     return 0;
   }
@@ -120,13 +120,18 @@ export async function purgeOrphanAttachments(): Promise<number> {
   let removed = 0;
   for (const file of files) {
     if (known.has(file)) continue;
-    const path = join(directory(), file);
+    const path = attachmentPath(file);
     const info = await stat(path).catch(() => null);
     if (!info?.isFile() || info.mtimeMs > dayAgo) continue;
     await unlink(path).catch(() => {});
     removed += 1;
   }
   return removed;
+}
+
+/** Подпись под сообщением бота о задаче: кто приложил или убрал файл. */
+function who(request: FastifyRequest): string {
+  return escapeHtml(actorName(request.user!));
 }
 
 /** Задача, к которой человек может прикреплять и смотреть файлы: та же видимость, что в CRM. */
@@ -177,7 +182,7 @@ export async function attachmentRoutes(app: FastifyInstance): Promise<void> {
       });
       if (!row) return reply.code(404).send({ error: "Файл не найден" });
 
-      const path = join(directory(), row.storageKey);
+      const path = attachmentPath(row.storageKey);
       const info = await stat(path).catch(() => null);
       if (!info?.isFile()) return reply.code(404).send({ error: "Файл не найден" });
 
@@ -255,6 +260,9 @@ export async function attachmentRoutes(app: FastifyInstance): Promise<void> {
         action: "attach",
         diff: { fileName: row.fileName, size: row.size },
       });
+      // Сообщение о новой задаче ещё ждёт своих файлов — уйдёт сразу с ними.
+      if (!fileArrived(id))
+        touchTask(id, request.log, `📎 Прикреплён файл · ${who(request)}`);
       return reply.code(201).send({ attachment: toAttachmentDto(row) });
     },
   );
@@ -278,6 +286,7 @@ export async function attachmentRoutes(app: FastifyInstance): Promise<void> {
         action: "detach",
         diff: { fileName: row.fileName },
       });
+      touchTask(id, request.log, `🗑 Удалён файл · ${who(request)}`);
       return reply.code(204).send();
     },
   );
@@ -308,6 +317,8 @@ export async function attachmentRoutes(app: FastifyInstance): Promise<void> {
           action: "detach",
           diff: { fileNames: rows.map((row) => row.fileName) },
         });
+        const footer = `🗑 Удалено файлов: ${rows.length} · ${who(request)}`;
+        touchTask(id, request.log, footer);
       }
       return reply.send({ deleted: rows.map((row) => row.id) });
     },
@@ -335,7 +346,7 @@ export async function deleteAttachments(
   });
   // Файл без записи потом подобрала бы и ночная уборка, но место лучше вернуть сразу.
   await Promise.all(
-    rows.map((row) => unlink(join(directory(), row.storageKey)).catch(() => {})),
+    rows.map((row) => unlink(attachmentPath(row.storageKey)).catch(() => {})),
   );
   return rows;
 }

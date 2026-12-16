@@ -6,27 +6,23 @@ import { OPEN_TASK_STATUSES } from "../../crm/tasks/dto.js";
 import { createTask } from "../../crm/tasks/service.js";
 import { prisma } from "../../db.js";
 import { env } from "../../env.js";
-import { isPrivateChat, VOICE_NOTE_MARK } from "../notifications.js";
+import { isPrivateChat } from "../notifications.js";
+import { flushTouches, rememberMessage, taskOfMessage, touchTask } from "../task-live.js";
+import { releaseAll } from "../task-notify.js";
+import { postScreen, showScreen, type Screen } from "../task-screen.js";
+import { VOICE_NOTE_MARK } from "../task-text.js";
 import { teamUserOf, type TeamUser } from "../team-user.js";
 import {
   downloadFile,
-  editMessage,
   sendTyping,
   escapeHtml,
   postMessage,
-  type Keyboard,
   type TgFile,
   type TgMessage,
   type TgUser,
 } from "../telegram.js";
-import {
-  cardTaskId,
-  flushNotices,
-  loadCardTask,
-  renderCard,
-  scheduleNotice,
-  type Log,
-} from "./cards.js";
+import { cardTaskId, flushNotices, scheduleNotice, type Log } from "./cards.js";
+import { loadCardTask, renderCard } from "./card-view.js";
 import { answerQuestion, rememberQuestion } from "../questions.js";
 import { attachFiles, filesOf, recordingOf, type IncomingFile } from "./files.js";
 import { handleTaskReply } from "./reply.js";
@@ -211,6 +207,10 @@ export function acceptMessage(message: TgMessage, log: Log): void {
 export async function stopIntake(): Promise<void> {
   for (const bundle of bundles.values()) clearTimeout(bundle.timer);
   bundles.clear();
+  await Promise.race([
+    Promise.allSettled([releaseAll(), flushTouches()]),
+    new Promise((resolve) => setTimeout(resolve, 10_000)),
+  ]);
   await flushNotices();
 }
 
@@ -397,22 +397,26 @@ async function sourceOf(
  * Задача, на сообщение о которой ответили: уведомление, карточку или задачу из `/tasks`.
  * Ответ — это разговор о ней, а не новая задача: его разбирает `handleTaskReply`.
  */
-function replyTargetOf(messages: TgMessage[]): string | null {
+async function replyTargetOf(messages: TgMessage[]): Promise<string | null> {
   for (const message of messages) {
-    const reply = message.reply_to_message;
-    if (!reply || !identity || reply.from?.id !== identity.id) continue;
-    const id = cardTaskId(reply.reply_markup);
+    const id = await quotedTask(message);
     if (id) return id;
   }
   return null;
 }
 
+/** Задача в сообщении бота, на которое ответили: по его кнопкам, а нет их — по памяти. */
+async function quotedTask(message: TgMessage): Promise<string | null> {
+  const reply = message.reply_to_message;
+  if (!reply || !identity || reply.from?.id !== identity.id) return null;
+  const target = { chatId: String(message.chat.id), messageId: reply.message_id };
+  return cardTaskId(reply.reply_markup) ?? (await taskOfMessage(target));
+}
+
 /** Карточка, на которую ответили командой /task. У подзадачи берётся родитель. */
 async function focusOf(messages: TgMessage[]): Promise<string | null> {
   for (const message of messages) {
-    const reply = message.reply_to_message;
-    if (!reply || !identity || reply.from?.id !== identity.id) continue;
-    const id = cardTaskId(reply.reply_markup);
+    const id = await quotedTask(message);
     if (!id) continue;
     const task = await prisma.task.findUnique({
       where: { id },
@@ -427,21 +431,27 @@ async function focusOf(messages: TgMessage[]): Promise<string | null> {
  * Ответ в чат: первый заменяет «Разбираю…», остальные идут новыми сообщениями. Заглушка
  * приходит обещанием: разбор не ждёт, пока она дойдёт до телеграма, а начинается сразу.
  */
-function replier(chatId: string, replyTo: number, placeholder: Promise<number | null>) {
+function replier(
+  chatId: string,
+  replyTo: number,
+  placeholder: Promise<number | null>,
+  log: Log,
+) {
   let slot: Promise<number | null> | null = placeholder;
   /** Номер сообщения, где оказался ответ: по нему «Назад» найдёт заданный вопрос. */
-  return async (text: string, keyboard?: Keyboard): Promise<number> => {
+  return async (answer: string | Screen): Promise<number> => {
+    const screen = typeof answer === "string" ? { text: answer, keyboard: [] } : answer;
     const id = slot ? await slot : null;
     slot = null;
     if (id !== null) {
       try {
-        await editMessage(chatId, id, text, keyboard);
+        await showScreen(chatId, id, screen, log);
         return id;
       } catch {
         // «Разбираю…» могли удалить: тогда просто новое сообщение.
       }
     }
-    return postMessage(chatId, text, { keyboard, replyTo });
+    return postScreen(chatId, screen, log, { replyTo });
   };
 }
 
@@ -477,7 +487,7 @@ async function processBundle(bundle: Bundle, log: Log): Promise<void> {
   const messages = [...bundle.messages].sort((a, b) => a.message_id - b.message_id);
   const anchor = messages.find(isAddressed) ?? messages[0]!;
   const command = messages.some((message) => isTaskCommand(message.text));
-  const target = command ? null : replyTargetOf(messages);
+  const target = command ? null : await replyTargetOf(messages);
   const author = await teamUserOf(bundle.fromId);
   if (!author) {
     // На «ок» под уведомлением в общем чате от того, кто не подключил бота, молчим.
@@ -499,7 +509,7 @@ async function processBundle(bundle: Bundle, log: Log): Promise<void> {
   const placeholder = postMessage(bundle.chatId, voice ? "⏳ Слушаю…" : "⏳ Разбираю…", {
     replyTo: anchor.message_id,
   }).catch(() => null);
-  const say = replier(bundle.chatId, anchor.message_id, placeholder);
+  const say = replier(bundle.chatId, anchor.message_id, placeholder, log);
 
   try {
     const context = await loadContext(
@@ -544,7 +554,7 @@ async function processBundle(bundle: Bundle, log: Log): Promise<void> {
         return;
       }
       const answer = await answerQuestion(author.viewer, plan.query);
-      const messageId = await say(answer.text, answer.keyboard);
+      const messageId = await say({ ...answer, keyboard: answer.keyboard ?? [] });
       rememberQuestion(bundle.chatId, messageId, plan.query);
       return;
     }
@@ -586,12 +596,18 @@ async function processBundle(bundle: Bundle, log: Log): Promise<void> {
       heard.add(target);
       const files = await attachFiles(target, attach, author.viewer.id, log);
       extras.push(...files.problems.map((problem) => `⚠️ ${problem}`));
+      if (plan.parentId) {
+        touchTask(plan.parentId, log, `🧩 Новая подзадача · ${escapeHtml(author.name)}`);
+      }
+      const at = new Date();
       const task = await loadCardTask(outcome.taskId);
       if (!task) continue;
       // Никого не назвали или назвали не того — сразу список людей, а не кнопка к нему.
       const view = task.developers.length === 0 ? "people" : "main";
-      const card = await renderCard(task, view, extras.map(escapeHtml));
-      await say(card.text, card.keyboard);
+      const footer = extras.map(escapeHtml).join("\n");
+      const messageId = await say(await renderCard(task, view, footer));
+      const message = { chatId: bundle.chatId, messageId };
+      await rememberMessage(task.id, message, { view: "c", footer }, at, log);
     }
   } catch (cause) {
     const owner = cause instanceof ReplicateError && cause.needsOwner;

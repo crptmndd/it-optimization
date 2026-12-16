@@ -106,6 +106,8 @@ export const createTaskBody = z
     parentId: optionalUuid,
     note: optionalText(NOTE_MAX_LENGTH),
     subtasks: z.array(newSubtask).max(MAX_NEW_SUBTASKS),
+    /** Сколько файлов окно догрузит следом: сообщение о задаче уйдёт уже с ними. */
+    files: z.number().int().min(0),
   })
   .partial()
   .required({ title: true });

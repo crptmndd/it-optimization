@@ -5,13 +5,11 @@ import { audit } from "../../audit.js";
 import { attachmentRoutes } from "./attachments.js";
 import { requireAdmin, requireTeam } from "../../auth/guard.js";
 import { prisma } from "../../db.js";
-import { afterTaskUpdate, refreshReviews } from "../../notify/after-update.js";
-import {
-  actorName,
-  notifyNewSubtasksInBackground,
-  notifyTaskInBackground,
-} from "../../notify/notifications.js";
+import { afterTaskUpdate } from "../../notify/after-update.js";
+import { actorName } from "../../notify/notifications.js";
 import { editableText, rewritten } from "../../notify/note-edit.js";
+import { touchTask } from "../../notify/task-live.js";
+import { announceTask } from "../../notify/task-notify.js";
 import { escapeHtml } from "../../notify/telegram.js";
 import { taskScope } from "../access.js";
 import { invalidInput } from "../http.js";
@@ -51,6 +49,11 @@ const idParams = z.object({ id: z.string().uuid() });
 const noteParams = z.object({ id: z.string().uuid(), noteId: z.string().uuid() });
 /** `was` — текст, который человек видел: правка поверх чужой свежей правки не проходит. */
 const editNoteBody = createNoteBody.extend({ was: z.string().max(NOTE_MAX_LENGTH) });
+
+/** Подпись под сообщением бота: кто поправил задачу. */
+function who(request: FastifyRequest): string {
+  return escapeHtml(actorName(request.user!));
+}
 
 /**
  * Какие позиции займут переставленные задачи. Сотрудник присылает не всю колонку, а
@@ -162,13 +165,14 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
 
     // Заведённая сразу закрытой задача — запись задним числом, работы в ней нет.
     if (!isClosed(task.status)) {
-      const options = {
+      announceTask(task, input.files ?? 0, request.log, {
         teamChat: input.notifyChat !== false,
         skip: request.user!.memberName,
-      };
-      // Подзадачи уже в базе, и сообщение о задаче перечисляет их вместе с людьми.
-      notifyTaskInBackground(task, task.developers, request.log, options);
-      if (subtaskCount > 0) notifyNewSubtasksInBackground(task, request.log, options);
+      });
+    }
+    // Новая подзадача встаёт строкой в сообщения о своей задаче.
+    if (task.parentId) {
+      touchTask(task.parentId, request.log, `🧩 Новая подзадача · ${who(request)}`);
     }
 
     return reply.code(201).send({ task: toTaskDto(task) });
@@ -294,15 +298,8 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
         entityId: task.id,
         action: archived ? "archive" : "unarchive",
       });
-      // У админов в телеграме сообщение «на проверку» показывает, что задачу уже приняли.
-      const who = escapeHtml(actorName(request.user!));
-      void refreshReviews(
-        task.id,
-        archived ? `☑️ Проверено, в архиве · ${who}` : `📤 Возвращена из архива · ${who}`,
-        request.log,
-      ).catch((cause: unknown) =>
-        request.log.warn({ err: cause }, "сообщения «на проверку» не перерисовались"),
-      );
+      const footer = archived ? "☑️ Проверено, в архиве" : "📤 Возвращена из архива";
+      touchTask(task.id, request.log, `${footer} · ${who(request)}`);
       return reply.send({ task: toTaskDto(task) });
     };
 
@@ -332,6 +329,8 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
       action: "delete",
       diff: { title: task.title, status: task.status },
     });
+    touchTask(task.id, request.log, `🗑 Удаление · ${who(request)}`);
+    if (task.parentId) touchTask(task.parentId, request.log);
 
     return reply.code(204).send();
   });
@@ -383,6 +382,7 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
           action: "update",
           diff: { fields: ["note"], noteId: note.id },
         });
+        touchTask(id, request.log, `📝 Текст исправлен · ${who(request)}`);
       }
       const notes = await listNotes("task", id, viewer);
       return reply.send({ note: notes.find((item) => item.id === note.id) });
@@ -397,6 +397,7 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
       (await prisma.task.count({ where: reachableTask(id, viewer) })) > 0,
     "Задача не найдена",
     requireTeam,
+    (id, request) => touchTask(id, request.log, `💬 Новая заметка · ${who(request)}`),
   );
 
   await attachmentRoutes(app);

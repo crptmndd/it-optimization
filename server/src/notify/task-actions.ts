@@ -13,8 +13,8 @@ import {
   renderTaskList,
   type ListKind,
 } from "./my-tasks.js";
-import { afterTaskUpdate, refreshReviews } from "./after-update.js";
-import { countFiles, countVoices, isPrivateChat } from "./notifications.js";
+import { afterTaskUpdate } from "./after-update.js";
+import { isPrivateChat } from "./notifications.js";
 import { askForInput } from "./pending.js";
 import { answerQuestion, recallQuestion } from "./questions.js";
 import { deadlinesList } from "./reminders.js";
@@ -22,13 +22,9 @@ import { weeklyReport } from "./weekly.js";
 import { handleEdit } from "./task-edit.js";
 import { sendTaskFiles, sendTaskVoices } from "./task-files.js";
 import { sendTaskNotes } from "./task-notes.js";
-import {
-  listKindOf,
-  refreshTaskMessage,
-  renderTask,
-  TASK_VIEW,
-  viewOf,
-} from "./task-view.js";
+import { forgetMessage, inOrder, refreshTaskMessage, touchTask } from "./task-live.js";
+import { countFiles, countVoices } from "./task-text.js";
+import { listKindOf, viewOf } from "./task-view.js";
 import { teamUserOf, type TeamUser } from "./team-user.js";
 import {
   answerCallback,
@@ -155,9 +151,13 @@ export async function handleTaskAction(query: TgCallbackQuery, log: Log): Promis
       chatId,
       message.message_id,
     );
+    const target = { chatId, messageId: message.message_id };
     await Promise.all([
       answerCallback(query.id),
-      editMessage(chatId, message.message_id, list.text, list.keyboard ?? []),
+      inOrder(target, async () => {
+        await forgetMessage(target);
+        await editMessage(chatId, target.messageId, list.text, list.keyboard ?? []);
+      }),
     ]);
     return;
   }
@@ -165,19 +165,17 @@ export async function handleTaskAction(query: TgCallbackQuery, log: Log): Promis
   // Задача открывается на месте списка, а «Назад» возвращает список: так переписка не
   // растёт от каждой открытой задачи, и путь обратно — одна кнопка.
   if (parts[0] === "o") {
-    const task = await prisma.task.findFirst({
+    const task = await prisma.task.count({
       where: reachableTask(taskId, presser.viewer),
-      include: TASK_VIEW,
     });
     if (!task) {
       await answerCallback(query.id, "Эта задача вам недоступна.");
       return;
     }
-    const kind = listKindOf(parts.length === 3 ? parts[1] : "m");
-    const view = await renderTask(task, { project: true, back: kind });
+    const view = listKindOf(parts.length === 3 ? parts[1] : "m");
     await Promise.all([
       answerCallback(query.id),
-      editMessage(chatId, message.message_id, view.text, view.keyboard),
+      refreshTaskMessage({ chatId, messageId: message.message_id, view, taskId }, log),
     ]);
     return;
   }
@@ -224,7 +222,7 @@ export async function handleTaskAction(query: TgCallbackQuery, log: Log): Promis
     if (current && current.status !== "done") {
       await Promise.all([
         answerCallback(query.id, "Задача уже не в «Готово» — проверять нечего"),
-        refreshTaskMessage({ chatId, messageId: message.message_id, view, taskId }),
+        refreshTaskMessage({ chatId, messageId: message.message_id, view, taskId }, log),
       ]);
       return;
     }
@@ -242,11 +240,12 @@ export async function handleTaskAction(query: TgCallbackQuery, log: Log): Promis
       log,
     );
     const footer = `☑️ Проверено, в архиве · ${escapeHtml(presser.name)}`;
+    // Исполнитель и другие админы видят в своих сообщениях, что задачу уже приняли.
+    touchTask(taskId, log, footer);
+    const target = { chatId, messageId: message.message_id, view, taskId, footer };
     await Promise.all([
       answerCallback(query.id, "Проверено — задача в архиве"),
-      refreshTaskMessage({ chatId, messageId: message.message_id, view, taskId, footer }),
-      // У других админов то же сообщение «на проверку»: видно, что задачу уже приняли.
-      refreshReviews(taskId, footer, log, { chatId, messageId: message.message_id }),
+      refreshTaskMessage(target, log),
     ]);
     return;
   }
@@ -298,7 +297,6 @@ export async function handleTaskAction(query: TgCallbackQuery, log: Log): Promis
       existing,
       task,
       actor: { id: presser.viewer.id, name: presser.name },
-      source: { chatId, messageId: message.message_id },
     },
     log,
   );
@@ -308,13 +306,16 @@ export async function handleTaskAction(query: TgCallbackQuery, log: Log): Promis
   await Promise.all([
     audited,
     answerCallback(query.id, action.toast),
-    refreshTaskMessage({
-      chatId,
-      messageId: message.message_id,
-      view: viewOf(message.reply_markup, message.text),
-      taskId: task.id,
-      footer: footerOf(code, task, presser.name),
-    }),
+    refreshTaskMessage(
+      {
+        chatId,
+        messageId: message.message_id,
+        view: viewOf(message.reply_markup, message.text),
+        taskId: task.id,
+        footer: footerOf(code, task, presser.name),
+      },
+      log,
+    ),
   ]);
 }
 
@@ -426,12 +427,15 @@ async function showMedia(
     // Файлы удалили в CRM, а кнопка осталась: сообщение перерисуется уже без неё.
     await Promise.all([
       answerCallback(query.id, media.none),
-      refreshTaskMessage({
-        chatId,
-        messageId: message.message_id,
-        view: viewOf(message.reply_markup, message.text),
-        taskId,
-      }),
+      refreshTaskMessage(
+        {
+          chatId,
+          messageId: message.message_id,
+          view: viewOf(message.reply_markup, message.text),
+          taskId,
+        },
+        log,
+      ),
     ]);
     return;
   }

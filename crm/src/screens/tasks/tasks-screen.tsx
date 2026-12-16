@@ -398,6 +398,7 @@ export function TasksScreen() {
       ...valuesToTaskInput(values),
       note,
       ...(subtasks.length > 0 && { subtasks: subtasks.map(draftSubtaskInput) }),
+      ...(files.length > 0 && { files: files.length }),
     });
     const missing = subtasks.slice(task.subtasks.total);
     const lost = await saveDraftSubtasks(task.id, missing, values.notifyChat);

@@ -2,7 +2,8 @@ import { auditAs } from "../../audit.js";
 import { MAX_ATTACHMENTS, saveAttachment } from "../../crm/tasks/attachments.js";
 import { prisma } from "../../db.js";
 import { env } from "../../env.js";
-import { downloadFile, type TgFile, type TgMessage } from "../telegram.js";
+import { mediaKind } from "../task-media.js";
+import { downloadFile, type RichKind, type TgFile, type TgMessage } from "../telegram.js";
 import { formatDate, zonedNow } from "../zone.js";
 import type { Log } from "./cards.js";
 
@@ -20,6 +21,8 @@ export interface IncomingFile {
   file: TgFile;
   name: string;
   mime: string;
+  /** Чем он пришёл: этим же номером его можно показать, только если вид совпал. */
+  kind: RichKind;
   /** Уже скачано: голосовое для расшифровки, второй раз через туннель его не везём. */
   bytes?: Buffer;
 }
@@ -46,7 +49,13 @@ export function recordingOf(message: TgMessage, bytes?: Buffer): IncomingFile | 
     : message.voice
       ? "audio/ogg"
       : "audio/mpeg";
-  return { file, name: file.file_name ?? voiceName(message.date, mime), mime, bytes };
+  return {
+    file,
+    name: file.file_name ?? voiceName(message.date, mime),
+    mime,
+    kind: message.voice ? "voice_note" : "audio",
+    bytes,
+  };
 }
 
 function fromMessage(message: TgMessage): IncomingFile[] {
@@ -58,6 +67,7 @@ function fromMessage(message: TgMessage): IncomingFile[] {
       file: photo,
       name: `фото-${message.message_id}.jpg`,
       mime: "image/jpeg",
+      kind: "photo",
     });
   }
   if (message.document) {
@@ -65,6 +75,8 @@ function fromMessage(message: TgMessage): IncomingFile[] {
       file: message.document,
       name: message.document.file_name ?? `файл-${message.message_id}`,
       mime: message.document.mime_type ?? "application/octet-stream",
+      // Гифку телеграм присылает документом и анимацией сразу, номер у неё от анимации.
+      kind: message.document.mime_type === "video/mp4" ? "animation" : "document",
     });
   }
   if (message.video) {
@@ -72,6 +84,7 @@ function fromMessage(message: TgMessage): IncomingFile[] {
       file: message.video,
       name: message.video.file_name ?? `видео-${message.message_id}.mp4`,
       mime: message.video.mime_type ?? "video/mp4",
+      kind: "video",
     });
   }
   return files;
@@ -124,6 +137,11 @@ export async function attachFiles(
         mimeType: item.mime,
         bytes,
         createdById: userId,
+        // Картинку, присланную файлом, номером документа как фото не показать: её бот
+        // загрузит сам.
+        ...(item.kind === mediaKind({ mimeType: item.mime, size: bytes.length }) && {
+          telegram: { fileId: item.file.file_id, kind: item.kind },
+        }),
       });
       saved += 1;
       room -= 1;

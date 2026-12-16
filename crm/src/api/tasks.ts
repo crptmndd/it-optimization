@@ -135,6 +135,11 @@ export interface NewTaskInput extends TaskInput {
    * поле отбрасывает, и `subtasks.total` в ответе тогда меньше присланного.
    */
   subtasks?: NewSubtaskInput[];
+  /**
+   * Сколько файлов окно загрузит сразу после создания: сообщение о задаче в телеграме их
+   * дождётся и придёт уже со скриншотами. Старый API поле отбрасывает.
+   */
+  files?: number;
 }
 
 export interface TaskFilters {

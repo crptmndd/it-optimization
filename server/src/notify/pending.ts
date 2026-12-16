@@ -17,7 +17,8 @@ import {
   losesText,
 } from "./note-edit.js";
 import { isPrivateChat } from "./notifications.js";
-import { refreshTaskMessage, type ViewKind } from "./task-view.js";
+import { refreshTaskMessage, touchTask } from "./task-live.js";
+import type { ViewKind } from "./task-view.js";
 import { teamUserOf, type TeamUser } from "./team-user.js";
 import { escapeHtml, postMessage, type TgMessage } from "./telegram.js";
 import { formatDate, zonedNow } from "./zone.js";
@@ -263,6 +264,8 @@ async function consumeText(
       await say(result.code === 404 ? "Эта задача вам недоступна." : result.error);
       return true;
     }
+    const actor = { id: user.viewer.id, name: user.name };
+    afterTaskUpdate({ existing: result.existing, task: result.task, actor }, log);
     await auditAs(
       user.viewer.id,
       {
@@ -294,19 +297,21 @@ async function consumeText(
     );
     said = say("💬 Описание добавлено");
     footer = `💬 Описание обновлено · ${escapeHtml(user.name)}`;
+    touchTask(task.parentId ?? task.id, log, footer);
   }
 
-  await Promise.all([
-    said,
-    refreshTaskMessage({
-      ...pending.source,
-      taskId: pending.taskId,
-      footer,
-    }).catch((cause: unknown) =>
-      log.warn({ err: cause }, "сообщение о задаче не обновилось"),
-    ),
-  ]);
+  await Promise.all([said, refreshSource(pending, footer, log)]);
   return true;
+}
+
+/** Сообщение, под которым нажали кнопку: ответ пришёл, и в нём стоит новое. */
+function refreshSource(pending: Pending, footer: string, log: Log): Promise<void> {
+  return refreshTaskMessage(
+    { ...pending.source, taskId: pending.taskId, footer },
+    log,
+  ).catch((cause: unknown) =>
+    log.warn({ err: cause }, "сообщение о задаче не обновилось"),
+  );
 }
 
 /**
@@ -411,16 +416,9 @@ async function consumeCorrection(
         )
       : ["📝 Текст исправлен"];
   if (missing) lines.push(`⚠️ ${missing}`);
-  await Promise.all([
-    say(lines.join("\n")),
-    refreshTaskMessage({
-      ...pending.source,
-      taskId: pending.taskId,
-      footer: `📝 Текст исправлен · ${escapeHtml(user.name)}`,
-    }).catch((cause: unknown) =>
-      log.warn({ err: cause }, "сообщение о задаче не обновилось"),
-    ),
-  ]);
+  const footer = `📝 Текст исправлен · ${escapeHtml(user.name)}`;
+  touchTask(pending.taskId, log, footer);
+  await Promise.all([say(lines.join("\n")), refreshSource(pending, footer, log)]);
   return true;
 }
 
@@ -466,7 +464,7 @@ async function consumeFile(
 
   clearTimeout(pending.confirm);
   pending.confirm = setTimeout(() => {
-    void finishFiles(pending, task.title, user, message.message_id, log).catch(
+    void finishFiles(pending, task, user, message.message_id, log).catch(
       (cause: unknown) => log.warn({ err: cause }, "подтверждение файлов не отправлено"),
     );
   }, ALBUM_QUIET_MS);
@@ -475,7 +473,7 @@ async function consumeFile(
 
 async function finishFiles(
   pending: Pending,
-  title: string,
+  task: { id: string; parentId: string | null; title: string },
   user: TeamUser,
   replyTo: number,
   log: Log,
@@ -484,22 +482,16 @@ async function finishFiles(
 
   const lines =
     pending.saved > 0
-      ? [`📎 Прикреплено к «${escapeHtml(title)}»: ${pending.saved}`]
+      ? [`📎 Прикреплено к «${escapeHtml(task.title)}»: ${pending.saved}`]
       : [];
   lines.push(...pending.problems.map((problem) => `⚠️ ${escapeHtml(problem)}`));
+  const footer = `📎 Прикреплён файл · ${escapeHtml(user.name)}`;
+  if (pending.saved > 0) touchTask(task.parentId ?? task.id, log, footer);
   await Promise.all([
     lines.length > 0
       ? postMessage(pending.chatId, lines.join("\n"), { replyTo })
       : undefined,
-    pending.saved > 0
-      ? refreshTaskMessage({
-          ...pending.source,
-          taskId: pending.taskId,
-          footer: `📎 Прикреплён файл · ${escapeHtml(user.name)}`,
-        }).catch((cause: unknown) =>
-          log.warn({ err: cause }, "сообщение о задаче не обновилось"),
-        )
-      : undefined,
+    pending.saved > 0 ? refreshSource(pending, footer, log) : undefined,
   ]);
 }
 
@@ -573,7 +565,6 @@ async function consumeDue(
       existing: result.existing,
       task: result.task,
       actor: { id: user.viewer.id, name: user.name },
-      source: pending.source,
     },
     log,
   );
@@ -581,13 +572,7 @@ async function consumeDue(
   const line = due ? `📅 Срок: ${formatDate(due, env.TIMEZONE)}` : "📅 Срок снят";
   await Promise.all([
     say(line),
-    refreshTaskMessage({
-      ...pending.source,
-      taskId: pending.taskId,
-      footer: `${line} · ${escapeHtml(user.name)}`,
-    }).catch((cause: unknown) =>
-      log.warn({ err: cause }, "сообщение о задаче не обновилось"),
-    ),
+    refreshSource(pending, `${line} · ${escapeHtml(user.name)}`, log),
   ]);
   return true;
 }

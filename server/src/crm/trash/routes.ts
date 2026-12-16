@@ -1,7 +1,9 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import { z } from "zod";
 import { audit } from "../../audit.js";
 import { requireAdmin } from "../../auth/guard.js";
+import { prisma } from "../../db.js";
+import { touchProjectTasks, touchTask } from "../../notify/task-live.js";
 import { invalidInput } from "../http.js";
 import { deleteNotes } from "../notes.js";
 import { purgeDeleted } from "./purge.js";
@@ -16,6 +18,16 @@ import { RETENTION_DAYS, TRASH, TRASH_ENTITIES } from "./registry.js";
 
 const entity = z.enum(TRASH_ENTITIES);
 const targetBody = z.object({ entity, id: z.string().uuid() });
+
+/** Вернувшаяся подзадача видна и в сообщении о своей задаче. */
+async function touchRestored(id: string, log: FastifyBaseLogger): Promise<void> {
+  const task = await prisma.task.findUnique({
+    where: { id },
+    select: { parentId: true },
+  });
+  touchTask(id, log, "📤 Возвращена из Корзины");
+  if (task?.parentId) touchTask(task.parentId, log);
+}
 
 export async function trashRoutes(app: FastifyInstance): Promise<void> {
   app.get("/trash", { preHandler: requireAdmin }, async (_request, reply) => {
@@ -44,6 +56,11 @@ export async function trashRoutes(app: FastifyInstance): Promise<void> {
 
     const model = TRASH[parsed.data.entity];
     await model.restore(parsed.data.id);
+    // Сообщения бота о задаче, где стояло «удалена», снова показывают её.
+    if (parsed.data.entity === "tasks") await touchRestored(parsed.data.id, request.log);
+    if (parsed.data.entity === "projects") {
+      await touchProjectTasks(parsed.data.id, request.log);
+    }
 
     await audit(request, {
       entity: parsed.data.entity,

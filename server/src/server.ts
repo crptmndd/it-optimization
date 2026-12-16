@@ -5,9 +5,9 @@ import { purgeExpiredSessions, purgeExpiredTickets } from "./auth/session.js";
 import { canVault, checkVaultKey } from "./crypto/sealed.js";
 import { prisma } from "./db.js";
 import { canNotify, canPublish, env, isProduction } from "./env.js";
-import { purgeOldReviews } from "./notify/after-update.js";
 import { startBot } from "./notify/bot.js";
 import { startScheduler } from "./notify/scheduler.js";
+import { purgeOldMessages } from "./notify/task-live.js";
 
 const app = await buildApp();
 
@@ -52,8 +52,8 @@ const cleanup = setInterval(
       .catch((cause: unknown) =>
         app.log.error({ err: cause }, "уборка вложений не удалась"),
       );
-    purgeOldReviews().catch((cause: unknown) =>
-      app.log.error({ err: cause }, "уборка сообщений «на проверку» не удалась"),
+    purgeOldMessages().catch((cause: unknown) =>
+      app.log.error({ err: cause }, "уборка старых сообщений о задачах не удалась"),
     );
   },
   24 * 60 * 60 * 1000,

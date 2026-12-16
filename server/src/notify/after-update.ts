@@ -1,17 +1,11 @@
 import { isClosed } from "../crm/tasks/service.js";
 import { prisma } from "../db.js";
 import { canNotify } from "../env.js";
-import {
-  accountChatsOf,
-  mediaOf,
-  isPrivateChat,
-  notifyTaskInBackground,
-  sendPrivate,
-  taskKeyboard,
-  type TaskNotice,
-} from "./notifications.js";
-import { refreshTaskMessage, renderView } from "./task-view.js";
-import { escapeHtml, postMessage, TelegramError, type Keyboard } from "./telegram.js";
+import { accountChatsOf, isPrivateChat, sendPrivate } from "./notifications.js";
+import { sendTaskMessage, touchTask } from "./task-live.js";
+import { notifyTaskInBackground } from "./task-notify.js";
+import { mediaOf, taskKeyboard, type TaskNotice } from "./task-text.js";
+import { escapeHtml } from "./telegram.js";
 
 /**
  * Что бот говорит после правки задачи — одно правило для формы CRM, кнопок и ответов в
@@ -22,34 +16,49 @@ import { escapeHtml, postMessage, TelegramError, type Keyboard } from "./telegra
  * - закрытие задачи чужими руками — повод написать её автору, и только ему: о чужих
  *   задачах админа не будим. Если автор админ, а сделал сотрудник, это «выполнено,
  *   проверьте» с кнопками «☑️ Проверено» и «↩️ Вернуть в работу»;
- * - задачу вернули в работу — об этом узнают остальные исполнители, а у автора
- *   перерисовывается сообщение «на проверку».
+ * - задачу вернули в работу — об этом узнают остальные исполнители;
+ * - любая правка исправляет уже отправленные сообщения о задаче (`task-live.ts`), молча.
  *
- * Всё это только о задачах верхнего уровня: подзадача — строка чек-листа, и каждая
- * галочка в нём будила бы людей.
+ * Новые сообщения — только о задачах верхнего уровня: подзадача — строка чек-листа, и
+ * каждая галочка в нём будила бы людей. Исправляется при этом и сообщение родителя: там
+ * её строка.
  */
 
 interface Log {
   warn: (obj: unknown, msg: string) => void;
 }
 
-/** Где нажали кнопку: это сообщение перерисует сам обработчик нажатия. */
-export interface SourceMessage {
-  chatId: string;
-  messageId: number;
+/** Что в задаче могло поменяться — по этому складывается строка под сообщением. */
+interface Before {
+  title: string;
+  status: string;
+  priority: string;
+  dueAt: Date | null;
+  developers: string[];
+  projectId: string | null;
 }
 
+/**
+ * Вызывается сразу после записи в базу. Сообщение, в котором нажали кнопку, обработчик
+ * перерисовывает сам, и обязательно после этого вызова.
+ */
 export function afterTaskUpdate(
   change: {
-    existing: { status: string; developers: string[] };
-    task: TaskNotice & { parentId: string | null; createdById: string | null };
+    existing: Before;
+    task: TaskNotice & Before & { parentId: string | null; createdById: string | null };
     actor: { id: string; name: string };
     teamChat?: boolean;
-    source?: SourceMessage;
   },
   log: Log,
 ): void {
   const { existing, task, actor } = change;
+  const footer = changeFooter(existing, task, actor.name);
+  if (footer) {
+    touchTask(task.id, log, footer);
+    // В сообщении родителя подзадача — строка, и правка видна по ней самой.
+    if (task.parentId) touchTask(task.parentId, log);
+  }
+
   const added = task.developers.filter((name) => !existing.developers.includes(name));
   if (added.length > 0 && !isClosed(task.status)) {
     notifyTaskInBackground(task, added, log, {
@@ -75,19 +84,31 @@ export function statusFooter(from: string, to: string, who: string): string {
   return `📋 К работе · ${name}`;
 }
 
+/** Строка о правке под сообщением. `undefined` — форму сохранили, ничего не поменяв. */
+function changeFooter(before: Before, after: Before, who: string): string | undefined {
+  const lines: string[] = [];
+  if (before.status !== after.status) {
+    lines.push(statusFooter(before.status, after.status, who));
+  }
+  const changed = [
+    before.title !== after.title && "название",
+    before.priority !== after.priority && "важность",
+    before.dueAt?.getTime() !== after.dueAt?.getTime() && "срок",
+    before.developers.join("\n") !== after.developers.join("\n") && "исполнители",
+    before.projectId !== after.projectId && "проект",
+  ].filter(Boolean);
+  if (changed.length > 0) {
+    lines.push(`✏️ Изменено: ${changed.join(", ")} · ${escapeHtml(who)}`);
+  }
+  return lines.join("\n") || undefined;
+}
+
 async function reportStatus(
   change: Parameters<typeof afterTaskUpdate>[0],
   log: Log,
 ): Promise<void> {
   if (!canNotify) return;
   const { existing, task, actor } = change;
-
-  await refreshReviews(
-    task.id,
-    statusFooter(existing.status, task.status, actor.name),
-    log,
-    change.source,
-  );
 
   const closedNow = !isClosed(existing.status) && isClosed(task.status);
   if (closedNow && task.createdById && task.createdById !== actor.id) {
@@ -104,32 +125,12 @@ async function reportStatus(
 const REVIEW_HINT =
   "«☑️ Проверено» уберёт задачу в архив, «↩️ Вернуть в работу» вернёт её исполнителю.";
 
-/** Отправка с одним повтором: номер сообщения нужен, чтобы потом его перерисовать. */
-async function post(
-  chatId: string,
-  text: string,
-  keyboard: Keyboard,
-  log: Log,
-): Promise<number | null> {
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      return await postMessage(chatId, text, { keyboard });
-    } catch (cause) {
-      const gone = cause instanceof TelegramError && cause.isGone;
-      if (gone || attempt >= 2) {
-        log.warn({ err: cause, chatId }, "сообщение «на проверку» не доставлено");
-        return null;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-    }
-  }
-}
-
 /**
  * «Выполнено, проверьте» — автору задачи лично, если он админ, а сделал сотрудник: админ,
- * закрывший задачу сам, уже решил, а о чужих задачах админа не будим. Сообщение
- * запоминается в `task_review_messages`, чтобы перерисовать его, когда задачу вернут или
- * проверят. `false` — проверка тут ни при чём, и автору пишут обычное «выполнено».
+ * закрывший задачу сам, уже решил, а о чужих задачах админа не будим. Заголовок над
+ * задачей держится, пока она сделана и не принята: вернут её в работу или проверят — он
+ * уйдёт, а под сообщением встанет, кто и что решил. `false` — проверка тут ни при чём, и
+ * автору пишут обычное «выполнено».
  */
 async function sendReview(
   taskId: string,
@@ -152,69 +153,18 @@ async function sendReview(
     return true;
   }
 
-  const view = await renderView(taskId, "n", REVIEW_HINT);
-  if (!view) return true;
-  // Заголовок первым: в уведомлении на телефоне видно начало, и по нему ясно, что это
-  // не новая задача, а сделанная.
-  const text = `✅ <b>Выполнено — проверьте</b> · ${escapeHtml(actor.name)}\n\n${view.text}`;
-
-  const messageId = await post(chatId, text, view.keyboard, log);
-  if (messageId === null) return true;
-  await prisma.taskReviewMessage
-    .create({ data: { taskId, chatId, messageId } })
-    .catch((cause: unknown) =>
-      log.warn({ err: cause }, "сообщение «на проверку» не запомнилось"),
-    );
+  await sendTaskMessage(
+    chatId,
+    taskId,
+    {
+      view: "n",
+      intro: `✅ <b>Выполнено — проверьте</b> · ${escapeHtml(actor.name)}`,
+      introStatus: "done",
+      footer: REVIEW_HINT,
+    },
+    log,
+  );
   return true;
-}
-
-/**
- * Перерисовать у автора сообщения «на проверку» этой задачи: её вернули в работу,
- * проверили или отменили. Без этого под задачей, которая снова в работе, висела бы
- * кнопка «Проверено». Удалённое человеком сообщение забывается.
- */
-export async function refreshReviews(
-  taskId: string,
-  footer: string,
-  log: Log,
-  except?: SourceMessage,
-): Promise<void> {
-  if (!canNotify) return;
-  const rows = await prisma.taskReviewMessage.findMany({ where: { taskId } });
-  const others = rows.filter(
-    (row) =>
-      !except || row.chatId !== except.chatId || row.messageId !== except.messageId,
-  );
-  // Разом, а не по очереди: у каждого админа своё сообщение, и ждать друг друга им незачем.
-  await Promise.all(
-    others.map(async (row) => {
-      try {
-        await refreshTaskMessage({
-          chatId: row.chatId,
-          messageId: row.messageId,
-          view: "n",
-          taskId,
-          footer,
-        });
-      } catch (cause) {
-        if (cause instanceof TelegramError && cause.code === 400) {
-          await prisma.taskReviewMessage
-            .delete({ where: { id: row.id } })
-            .catch(() => {});
-        } else {
-          log.warn({ err: cause }, "сообщение «на проверку» не перерисовалось");
-        }
-      }
-    }),
-  );
-}
-
-/** Через месяц сообщение «на проверку» давно прочитано: перерисовывать его незачем. */
-export async function purgeOldReviews(): Promise<number> {
-  const { count } = await prisma.taskReviewMessage.deleteMany({
-    where: { createdAt: { lt: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) } },
-  });
-  return count;
 }
 
 /**
@@ -230,10 +180,11 @@ async function notifyReopened(task: TaskNotice, actor: string, log: Log): Promis
     .filter(isPrivateChat);
   if (chats.length === 0) return;
 
-  const view = await renderView(task.id, "n");
-  if (!view) return;
-  const text = `↩️ <b>Возвращена в работу</b> · ${escapeHtml(actor)}\n\n${view.text}`;
-  for (const chatId of chats) await sendPrivate(chatId, text, log, view.keyboard);
+  const intro = `↩️ <b>Возвращена в работу</b> · ${escapeHtml(actor)}`;
+  for (const chatId of chats) {
+    const state = { view: "n" as const, intro, introStatus: task.status };
+    await sendTaskMessage(chatId, task.id, state, log);
+  }
 }
 
 /**

@@ -215,7 +215,7 @@ function partName(name: string): string {
 
 function multipart(
   fields: Record<string, string>,
-  files: { field: string; file: OutgoingMedia }[],
+  files: { field: string; file: Pick<OutgoingMedia, "name" | "mime" | "bytes"> }[],
 ): { body: Buffer; contentType: string } {
   const boundary = `itopt-${randomUUID()}`;
   const parts: Buffer[] = [];
@@ -300,6 +300,155 @@ export async function sendMedia(
     items.map((file, index) => ({ field: `f${index}`, file })),
   );
   await send("sendMediaGroup", form.body, form.contentType, undefined, UPLOAD_TIMEOUT_MS);
+}
+
+/** Чем файл стоит внутри сообщения. */
+export type RichKind =
+  "photo" | "video" | "voice_note" | "audio" | "document" | "animation";
+
+/** Файл сообщения: уже лежит у телеграма (`fileId`) или загружается вместе с ним. */
+export interface RichMedia {
+  /** Имя, по которому его называет разметка: `tg://photo?id=…`. */
+  id: string;
+  kind: RichKind;
+  fileId?: string;
+  upload?: { name: string; mime: string; bytes: Buffer; duration?: number };
+}
+
+/**
+ * Сообщение, в котором вместе стоят картинки, голосовое, документы и текст (Rich Messages,
+ * Bot API 10.1). Переводы строк в такой разметке не значат ничего: абзац — `<p>`, строка —
+ * `<br>`. Файлы в `media` — в том же порядке, в каком их называет `html`.
+ */
+export interface RichBody {
+  html: string;
+  media: RichMedia[];
+}
+
+export interface SentRich {
+  messageId: number;
+  /** Файлы сообщения у телеграма, в том же порядке: с ними правка обходится без загрузки. */
+  files: { kind: RichKind; fileId: string }[];
+}
+
+interface RichBlock {
+  type?: string;
+  blocks?: RichBlock[];
+  photo?: { file_id: string }[];
+  [kind: string]: unknown;
+}
+
+const RICH_KINDS: readonly string[] = [
+  "video",
+  "voice_note",
+  "audio",
+  "document",
+  "animation",
+];
+
+/** Номера файлов из ответа телеграма по порядку; фото берётся самое крупное. */
+function richFiles(blocks: RichBlock[] | undefined): SentRich["files"] {
+  return (blocks ?? []).flatMap((block) => {
+    if (block.blocks) return richFiles(block.blocks);
+    const photo = Array.isArray(block.photo) ? block.photo.at(-1) : undefined;
+    if (photo) return [{ kind: "photo" as const, fileId: photo.file_id }];
+    const kind = RICH_KINDS.find((name) => name === block.type);
+    const file = kind && (block[kind] as { file_id?: string } | undefined);
+    return file && file.file_id ? [{ kind: kind as RichKind, fileId: file.file_id }] : [];
+  });
+}
+
+async function callRich(
+  method: string,
+  fields: Record<string, unknown>,
+  body: RichBody,
+): Promise<SentRich> {
+  const media = body.media.map(({ id, kind, fileId, upload }) => ({
+    id,
+    media: {
+      type: kind,
+      media: fileId ?? `attach://${id}`,
+      ...(!fileId && upload?.duration && { duration: upload.duration }),
+    },
+  }));
+  const payload: Record<string, unknown> = {
+    ...fields,
+    rich_message: { html: body.html, ...(media.length > 0 && { media }) },
+  };
+  const uploads = body.media.flatMap(({ id, fileId, upload }) =>
+    !fileId && upload ? [{ field: id, file: upload }] : [],
+  );
+
+  type Reply = { message_id: number; rich_message?: { blocks?: RichBlock[] } };
+  let sent: Reply;
+  if (uploads.length === 0) {
+    sent = await callBotApi<Reply>(method, payload);
+  } else {
+    const form = multipart(
+      Object.fromEntries(
+        Object.entries(payload).map(([name, value]) => [
+          name,
+          typeof value === "string" ? value : JSON.stringify(value),
+        ]),
+      ),
+      uploads,
+    );
+    sent = await send<Reply>(
+      method,
+      form.body,
+      form.contentType,
+      undefined,
+      UPLOAD_TIMEOUT_MS,
+    );
+  }
+  return { messageId: sent.message_id, files: richFiles(sent.rich_message?.blocks) };
+}
+
+export function sendRich(
+  chatId: string,
+  body: RichBody,
+  options: { keyboard?: Keyboard; replyTo?: number } = {},
+): Promise<SentRich> {
+  return callRich(
+    "sendRichMessage",
+    {
+      chat_id: chatId,
+      ...(options.keyboard && { reply_markup: { inline_keyboard: options.keyboard } }),
+      ...(options.replyTo && {
+        reply_parameters: {
+          message_id: options.replyTo,
+          allow_sending_without_reply: true,
+        },
+      }),
+    },
+    body,
+  );
+}
+
+/**
+ * Правка сообщения. Прежним оно могло быть и обычным текстом: телеграм меняет одно на другое
+ * в обе стороны, поэтому скриншот, приложенный позже, встаёт в то же сообщение.
+ */
+export async function editRich(
+  chatId: string,
+  messageId: number,
+  body: RichBody,
+  keyboard: Keyboard = [],
+): Promise<SentRich> {
+  try {
+    return await callRich(
+      "editMessageText",
+      {
+        chat_id: chatId,
+        message_id: messageId,
+        reply_markup: { inline_keyboard: keyboard },
+      },
+      body,
+    );
+  } catch (cause) {
+    if (isSameMessage(cause)) return { messageId, files: [] };
+    throw cause;
+  }
 }
 
 /**
@@ -473,11 +622,17 @@ export async function editMessage(
       reply_markup: { inline_keyboard: keyboard },
     });
   } catch (cause) {
-    // Тот же текст с теми же кнопками телеграм считает ошибкой, хотя всё уже как надо:
-    // так бывает при двойном нажатии.
-    if (cause instanceof TelegramError && /not modified/i.test(cause.message)) return;
+    if (isSameMessage(cause)) return;
     throw cause;
   }
+}
+
+/**
+ * Тот же текст с теми же кнопками телеграм считает ошибкой, хотя всё уже как надо: так
+ * бывает при двойном нажатии.
+ */
+function isSameMessage(cause: unknown): boolean {
+  return cause instanceof TelegramError && /not modified/i.test(cause.message);
 }
 
 /** «Печатает…» в шапке чата на несколько секунд: видно, что бот занят ответом. */

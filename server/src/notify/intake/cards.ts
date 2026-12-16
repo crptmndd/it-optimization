@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-import type { Prisma } from "@prisma/client";
 import { auditAs } from "../../audit.js";
 import { WITH_MEMBER } from "../../auth/session.js";
 import {
@@ -13,70 +11,18 @@ import { assertDevelopers } from "../../crm/people.js";
 import { TASK_RELATIONS } from "../../crm/tasks/dto.js";
 import { isClosed, reachableTask } from "../../crm/tasks/service.js";
 import { prisma } from "../../db.js";
-import { env } from "../../env.js";
+import { inOrder, rememberMessage, touchTask } from "../task-live.js";
+import { notifyTask } from "../task-notify.js";
+import { showScreen } from "../task-screen.js";
+import { answerCallback, type TgCallbackQuery } from "../telegram.js";
 import {
-  mediaOf,
-  notesBehindButton,
-  notesOf,
-  notifyTask,
-  taskActionRows,
-  taskButton,
-  taskMessage,
-  taskTail,
-} from "../notifications.js";
-import {
-  answerCallback,
-  editMessage,
-  escapeHtml,
-  type InlineButton,
-  type Keyboard,
-  type TgCallbackQuery,
-} from "../telegram.js";
+  loadCardTask,
+  personKey,
+  renderCard,
+  type CardTask,
+  type CardView,
+} from "./card-view.js";
 import { loadPeople } from "./parse.js";
-
-/**
- * Карточка задачи, поставленной из сообщения. Она не хранит состояния: каждое нажатие
- * перечитывает задачу из базы и рисует карточку заново, поэтому правка в CRM между
- * нажатиями не расходится с тем, что видно в телеграме, а перезапуск сервера кнопок не
- * ломает. Идентификатор задачи едет в самих кнопках.
- */
-
-export interface Log {
-  info: (obj: unknown, msg: string) => void;
-  warn: (obj: unknown, msg: string) => void;
-  error: (obj: unknown, msg: string) => void;
-}
-
-const CARD_TASK = {
-  project: { select: { title: true } },
-  parent: { select: { id: true, title: true } },
-  subtasks: {
-    where: { deletedAt: null },
-    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-    select: { title: true, status: true, developers: true },
-  },
-} satisfies Prisma.TaskInclude;
-
-type CardTask = Prisma.TaskGetPayload<{ include: typeof CARD_TASK }>;
-
-export type CardView = "main" | "people";
-
-export function loadCardTask(id: string): Promise<CardTask | null> {
-  return prisma.task.findUnique({ where: { id }, include: CARD_TASK });
-}
-
-/** Короткий ключ человека в кнопке: имя целиком не влезло бы в 64 байта данных кнопки. */
-function personKey(name: string): string {
-  return createHash("sha1").update(name).digest("hex").slice(0, 8);
-}
-
-function rows<T>(items: T[], size: number): T[][] {
-  const result: T[][] = [];
-  for (let index = 0; index < items.length; index += size) {
-    result.push(items.slice(index, index + size));
-  }
-  return result;
-}
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -102,81 +48,17 @@ export function cardTaskId(
   return null;
 }
 
-export async function renderCard(
-  task: CardTask,
-  view: CardView,
-  extras: string[] = [],
-): Promise<{ text: string; keyboard: Keyboard }> {
-  if (task.deletedAt) {
-    return {
-      text: `❌ Отменено: <s>${escapeHtml(task.title)}</s>`,
-      keyboard: [[{ text: "Вернуть", callback_data: `r:${task.id}` }]],
-    };
-  }
+/**
+ * Карточка задачи, поставленной из сообщения. Она не хранит состояния: каждое нажатие
+ * перечитывает задачу из базы и рисует карточку заново, поэтому правка в CRM между
+ * нажатиями не расходится с тем, что видно в телеграме, а перезапуск сервера кнопок не
+ * ломает. Идентификатор задачи едет в самих кнопках.
+ */
 
-  const notes = await notesOf(task);
-  const lines = [
-    task.parent ? "✅ Добавил подзадачу" : "✅ Поставил задачу",
-    "",
-    taskMessage({
-      task,
-      notes,
-      people: task.developers.map(escapeHtml),
-      timeZone: env.TIMEZONE,
-    }),
-  ];
-  // В уведомлении проекта нет по шаблону владельца, а здесь он нужен: автор проверяет,
-  // куда модель положила задачу.
-  if (task.project) lines.push(`📁 Проект: ${escapeHtml(task.project.title)}`);
-  const media = await mediaOf(task.parentId ?? task.id);
-  lines.push(...taskTail(media.files, task.subtasks));
-  if (extras.length > 0) lines.push("", ...extras);
-
-  // Не «↩️»: эта стрелка теперь у «Вернуть в работу», а «Отменить» удаляет задачу.
-  const cancel: InlineButton = { text: "🗑 Отменить", callback_data: `c:${task.id}` };
-
-  if (view === "people") {
-    // Отключённый человек, который уже стоит на задаче, тоже в списке: его можно снять.
-    const names = [
-      ...new Set([
-        ...(await loadPeople()).map((person) => person.name),
-        ...task.developers,
-      ]),
-    ];
-    const people = names.map((name) => ({
-      text: `${task.developers.includes(name) ? "✅ " : ""}${name}`,
-      callback_data: `t:${task.id}:${personKey(name)}`,
-    }));
-    lines.push(
-      "",
-      task.developers.length === 0
-        ? "👤 <b>Исполнитель не указан. Кому поручить?</b>\nОтметьте одного или нескольких, сохраняется сразу."
-        : "Отметьте исполнителей: сохраняется сразу.",
-    );
-    return {
-      text: lines.join("\n"),
-      keyboard: [
-        ...rows(people, 2),
-        // Не «Готово»: в карточке «✅ Готово» закрывает саму задачу.
-        [{ text: "⬅️ Назад", callback_data: `d:${task.id}` }, cancel],
-      ],
-    };
-  }
-
-  // Сверху — те же действия, что под уведомлением: карточку видит автор, и задачу,
-  // поставленную себе, закрывают отсюда же. Ниже свои кнопки карточки, ссылка в CRM — внизу.
-  const keyboard: Keyboard = [
-    ...taskActionRows({
-      ...task,
-      ...media,
-      notes: notesBehindButton(notes, env.TIMEZONE),
-    }),
-    [{ text: "👤 Исполнители", callback_data: `p:${task.id}` }, cancel],
-  ];
-  // У подзадачи своей карточки в CRM нет, открывается родитель.
-  const link = taskButton(task.parent?.id ?? task.id, env.CRM_ORIGIN);
-  if (link) keyboard.push([link]);
-  return { text: lines.join("\n"), keyboard };
+export interface Log {
+  info: (obj: unknown, msg: string) => void;
+  warn: (obj: unknown, msg: string) => void;
+  error: (obj: unknown, msg: string) => void;
 }
 
 /**
@@ -359,18 +241,23 @@ export async function handleCardAction(query: TgCallbackQuery, log: Log): Promis
   if (action === "t" && !task.deletedAt) {
     toast = await togglePerson(viewer, task, key, log);
   }
-
-  const fresh = await loadCardTask(task.id);
-  if (!fresh) {
-    await answerCallback(query.id, toast);
-    return;
+  // Задачу уже могли открыть другие, а в сообщении родителя подзадача стоит строкой.
+  if (["c", "r", "t"].includes(action)) {
+    touchTask(task.id, log);
+    if (task.parentId) touchTask(task.parentId, log);
   }
-  const card = await renderCard(fresh, fresh.deletedAt ? "main" : view);
+
+  const target = { chatId: String(message.chat.id), messageId: message.message_id };
+  const redraw = async () => {
+    const at = new Date();
+    const fresh = await loadCardTask(task.id);
+    if (!fresh) return;
+    const card = await renderCard(fresh, fresh.deletedAt ? "main" : view);
+    await showScreen(target.chatId, target.messageId, card, log);
+    await rememberMessage(task.id, target, { view: "c" }, at, log);
+  };
   // Одновременно, а не по очереди: каждый вызов — путь до телеграма через туннель.
-  await Promise.all([
-    answerCallback(query.id, toast),
-    editMessage(String(message.chat.id), message.message_id, card.text, card.keyboard),
-  ]);
+  await Promise.all([answerCallback(query.id, toast), inOrder(target, redraw)]);
 }
 
 async function togglePerson(
