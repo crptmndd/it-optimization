@@ -183,6 +183,34 @@ export function dueLine(date: Date): string {
   return `📅 Срок: ${formatDate(date, env.TIMEZONE)}`;
 }
 
+/** Строки вокруг задачи: что случилось до и после неё. */
+export interface Around {
+  /** Заголовок над задачей: «Выполнено — проверьте». */
+  intro?: string | null;
+  /** Статус, при котором он верен: «проверьте» — не про задачу, которую вернули в работу. */
+  introStatus?: string | null;
+  /** Что в задаче изменилось, по строке на правку. */
+  changes?: string[];
+  footer?: string | null;
+}
+
+/**
+ * Заголовок и пометки о правках под ним. `usual` — заголовок, который стоит, пока задачу
+ * не правили: у карточки это «Поставил задачу».
+ */
+export function headline(
+  around: Around,
+  task: { status: string; archivedAt: Date | null },
+  usual: string | null,
+): string | null {
+  const holds = task.status === around.introStatus && !task.archivedAt;
+  const changes = around.changes ?? [];
+  const title =
+    (holds && around.intro) ||
+    (changes.length > 0 ? "🔄 <b>Задача обновлена</b>" : usual);
+  return [title, ...changes].filter(Boolean).join("\n") || null;
+}
+
 /**
  * Верх сообщения — что за задача. Название идёт первым: на телефоне в уведомлении видно
  * только начало, а человеку важнее, что за задача.

@@ -1,3 +1,4 @@
+import type { TaskAttachment } from "@prisma/client";
 import { auditAs } from "../../audit.js";
 import { MAX_ATTACHMENTS, saveAttachment } from "../../crm/tasks/attachments.js";
 import { prisma } from "../../db.js";
@@ -112,12 +113,12 @@ export async function attachFiles(
   files: IncomingFile[],
   userId: string,
   log: Log,
-): Promise<{ saved: number; problems: string[] }> {
+): Promise<{ saved: TaskAttachment[]; problems: string[] }> {
   const problems: string[] = [];
-  if (files.length === 0) return { saved: 0, problems };
+  if (files.length === 0) return { saved: [], problems };
 
   let room = MAX_ATTACHMENTS - (await prisma.taskAttachment.count({ where: { taskId } }));
-  let saved = 0;
+  const saved: TaskAttachment[] = [];
   for (const item of files) {
     if (room <= 0) {
       problems.push(
@@ -131,7 +132,7 @@ export async function attachFiles(
     }
     try {
       const bytes = item.bytes ?? (await downloadFile(item.file.file_id, LIMIT));
-      await saveAttachment({
+      const row = await saveAttachment({
         taskId,
         fileName: item.name,
         mimeType: item.mime,
@@ -143,7 +144,7 @@ export async function attachFiles(
           telegram: { fileId: item.file.file_id, kind: item.kind },
         }),
       });
-      saved += 1;
+      saved.push(row);
       room -= 1;
     } catch (cause) {
       log.warn({ err: cause }, "файл из телеграма не сохранился");
@@ -151,14 +152,14 @@ export async function attachFiles(
     }
   }
 
-  if (saved > 0) {
+  if (saved.length > 0) {
     await auditAs(
       userId,
       {
         entity: "tasks",
         entityId: taskId,
         action: "attach",
-        diff: { via: "telegram", saved },
+        diff: { via: "telegram", saved: saved.length },
       },
       log,
     );

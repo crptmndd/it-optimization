@@ -1,10 +1,11 @@
 import { isClosed } from "../crm/tasks/service.js";
 import { prisma } from "../db.js";
 import { canNotify } from "../env.js";
-import { accountChatsOf, isPrivateChat, sendPrivate } from "./notifications.js";
-import { sendTaskMessage, touchTask } from "./task-live.js";
+import { subtaskChange, taskChanges, type TaskState } from "./changes.js";
+import { accountChatsOf, isPrivateChat } from "./notifications.js";
+import { isNoticeHeld, sendTaskMessage, touchTask } from "./task-live.js";
 import { notifyTaskInBackground } from "./task-notify.js";
-import { mediaOf, taskKeyboard, type TaskNotice } from "./task-text.js";
+import type { TaskNotice } from "./task-text.js";
 import { escapeHtml } from "./telegram.js";
 
 /**
@@ -17,10 +18,11 @@ import { escapeHtml } from "./telegram.js";
  *   задачах админа не будим. Если автор админ, а сделал сотрудник, это «выполнено,
  *   проверьте» с кнопками «☑️ Проверено» и «↩️ Вернуть в работу»;
  * - задачу вернули в работу — об этом узнают остальные исполнители;
- * - любая правка исправляет уже отправленные сообщения о задаче (`task-live.ts`), молча.
+ * - правка самой задачи присылает её заново всем, у кого она в чате, с пометкой, что
+ *   изменилось, а смена статуса исправляет сообщение на месте и молча (`task-live.ts`).
  *
- * Новые сообщения — только о задачах верхнего уровня: подзадача — строка чек-листа, и
- * каждая галочка в нём будила бы людей. Исправляется при этом и сообщение родителя: там
+ * О выполнении и возврате — только для задач верхнего уровня: подзадача — строка чек-листа,
+ * и каждая галочка в нём будила бы людей. Исправляется при этом и сообщение родителя: там
  * её строка.
  */
 
@@ -28,50 +30,55 @@ interface Log {
   warn: (obj: unknown, msg: string) => void;
 }
 
-/** Что в задаче могло поменяться — по этому складывается строка под сообщением. */
-interface Before {
-  title: string;
-  status: string;
-  priority: string;
-  dueAt: Date | null;
-  developers: string[];
-  projectId: string | null;
-}
-
 /**
- * Вызывается сразу после записи в базу. Сообщение, в котором нажали кнопку, обработчик
- * перерисовывает сам, и обязательно после этого вызова.
+ * Вызывается сразу после записи в базу. Тому, кто нажал кнопку, задачу показывает сам
+ * обработчик, и обязательно после этого вызова. Возвращает пометки о правке: они встают
+ * над задачей. Пусто — форму сохранили, ничего не поменяв, или сменился только статус.
  */
 export function afterTaskUpdate(
   change: {
-    existing: Before;
-    task: TaskNotice & Before & { parentId: string | null; createdById: string | null };
+    existing: TaskState;
+    task: TaskNotice &
+      TaskState & { parentId: string | null; createdById: string | null };
     actor: { id: string; name: string };
     teamChat?: boolean;
   },
   log: Log,
-): void {
+): string[] {
   const { existing, task, actor } = change;
-  const footer = changeFooter(existing, task, actor.name);
-  if (footer) {
-    touchTask(task.id, log, footer);
-    // В сообщении родителя подзадача — строка, и правка видна по ней самой.
-    if (task.parentId) touchTask(task.parentId, log);
+  const by = actor.id;
+  const added = task.developers.filter((name) => !existing.developers.includes(name));
+  const changes = taskChanges(existing, task, actor.name);
+  const moved = existing.status !== task.status;
+
+  if (changes.length > 0 || moved) {
+    const footer = moved
+      ? statusFooter(existing.status, task.status, actor.name)
+      : undefined;
+    touchTask(task.id, log, { footer, changes, by, skip: added });
+    // В сообщении родителя подзадача — строка: галочка в ней видна сама, а о новом
+    // названии или исполнителе говорит пометка.
+    if (task.parentId) {
+      const edited =
+        changes.length > 0 ? [subtaskChange("edited", task.title, actor.name)] : [];
+      touchTask(task.parentId, log, { changes: edited, by });
+    }
   }
 
-  const added = task.developers.filter((name) => !existing.developers.includes(name));
-  if (added.length > 0 && !isClosed(task.status)) {
+  // О задаче исполнителям ещё не написали: уведомление уйдёт само, уже с новыми людьми.
+  if (added.length > 0 && !isClosed(task.status) && !isNoticeHeld(task.id)) {
     notifyTaskInBackground(task, added, log, {
       teamChat: change.teamChat !== false,
       skip: actor.name,
     });
   }
 
-  if (existing.status !== task.status && task.parentId === null) {
-    void reportStatus(change, log).catch((cause: unknown) => {
+  if (moved && task.parentId === null) {
+    void reportStatus(change, changes, log).catch((cause: unknown) => {
       log.warn({ err: cause }, "о смене статуса задачи не сообщили");
     });
   }
+  return changes;
 }
 
 /** Строка о смене статуса под сообщением — те же слова, что у кнопок. */
@@ -84,27 +91,9 @@ export function statusFooter(from: string, to: string, who: string): string {
   return `📋 К работе · ${name}`;
 }
 
-/** Строка о правке под сообщением. `undefined` — форму сохранили, ничего не поменяв. */
-function changeFooter(before: Before, after: Before, who: string): string | undefined {
-  const lines: string[] = [];
-  if (before.status !== after.status) {
-    lines.push(statusFooter(before.status, after.status, who));
-  }
-  const changed = [
-    before.title !== after.title && "название",
-    before.priority !== after.priority && "важность",
-    before.dueAt?.getTime() !== after.dueAt?.getTime() && "срок",
-    before.developers.join("\n") !== after.developers.join("\n") && "исполнители",
-    before.projectId !== after.projectId && "проект",
-  ].filter(Boolean);
-  if (changed.length > 0) {
-    lines.push(`✏️ Изменено: ${changed.join(", ")} · ${escapeHtml(who)}`);
-  }
-  return lines.join("\n") || undefined;
-}
-
 async function reportStatus(
   change: Parameters<typeof afterTaskUpdate>[0],
+  changes: string[],
   log: Log,
 ): Promise<void> {
   if (!canNotify) return;
@@ -113,12 +102,13 @@ async function reportStatus(
   const closedNow = !isClosed(existing.status) && isClosed(task.status);
   if (closedNow && task.createdById && task.createdById !== actor.id) {
     const reviewed =
-      task.status === "done" && (await sendReview(task.id, task.createdById, actor, log));
-    if (!reviewed) await notifyAuthorClosed(task, actor.name, log);
+      task.status === "done" &&
+      (await sendReview(task.id, task.createdById, actor, changes, log));
+    if (!reviewed) await notifyAuthorClosed(task, actor.name, changes, log);
   }
 
   if (isClosed(existing.status) && !isClosed(task.status)) {
-    await notifyReopened(task, actor.name, log);
+    await notifyReopened(task, actor.name, changes, log);
   }
 }
 
@@ -136,6 +126,7 @@ async function sendReview(
   taskId: string,
   authorId: string,
   actor: { id: string; name: string },
+  changes: string[],
   log: Log,
 ): Promise<boolean> {
   const people = await prisma.user.findMany({
@@ -160,6 +151,7 @@ async function sendReview(
       view: "n",
       intro: `✅ <b>Выполнено — проверьте</b> · ${escapeHtml(actor.name)}`,
       introStatus: "done",
+      changes,
       footer: REVIEW_HINT,
     },
     log,
@@ -172,7 +164,12 @@ async function sendReview(
  * доработку, иначе ждал бы, пока исполнитель сам заглянет в CRM. Тому, кто вернул, не
  * пишем.
  */
-async function notifyReopened(task: TaskNotice, actor: string, log: Log): Promise<void> {
+async function notifyReopened(
+  task: TaskNotice,
+  actor: string,
+  changes: string[],
+  log: Log,
+): Promise<void> {
   const accounts = await accountChatsOf(task.developers);
   const chats = [...accounts]
     .filter(([name, account]) => name !== actor && account.chatId)
@@ -182,7 +179,7 @@ async function notifyReopened(task: TaskNotice, actor: string, log: Log): Promis
 
   const intro = `↩️ <b>Возвращена в работу</b> · ${escapeHtml(actor)}`;
   for (const chatId of chats) {
-    const state = { view: "n" as const, intro, introStatus: task.status };
+    const state = { view: "n" as const, intro, introStatus: task.status, changes };
     await sendTaskMessage(chatId, task.id, state, log);
   }
 }
@@ -195,6 +192,7 @@ async function notifyReopened(task: TaskNotice, actor: string, log: Log): Promis
 async function notifyAuthorClosed(
   task: TaskNotice & { createdById: string | null },
   actor: string,
+  changes: string[],
   log: Log,
 ): Promise<void> {
   if (!task.createdById) return;
@@ -205,11 +203,17 @@ async function notifyAuthorClosed(
   const chatId = author?.telegramChatId;
   if (!chatId || author.disabledAt || !isPrivateChat(chatId)) return;
 
-  const done = task.status === "done";
-  const text = [
-    `${done ? "✅" : "✖️"} <b>${escapeHtml(task.title)}</b>`,
-    `${done ? "Выполнено" : "Отменено"} · ${escapeHtml(actor)}`,
-  ].join("\n");
-  const media = await mediaOf(task.parent?.id ?? task.id);
-  await sendPrivate(chatId, text, log, taskKeyboard({ ...task, ...media }));
+  const word =
+    task.status === "done" ? "✅ <b>Выполнено</b>" : "✖️ <b>Задача отменена</b>";
+  await sendTaskMessage(
+    chatId,
+    task.id,
+    {
+      view: "n",
+      intro: `${word} · ${escapeHtml(actor)}`,
+      introStatus: task.status,
+      changes,
+    },
+    log,
+  );
 }

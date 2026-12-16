@@ -407,12 +407,13 @@ async function callRich(
 export function sendRich(
   chatId: string,
   body: RichBody,
-  options: { keyboard?: Keyboard; replyTo?: number } = {},
+  options: { keyboard?: Keyboard; replyTo?: number; silent?: boolean } = {},
 ): Promise<SentRich> {
   return callRich(
     "sendRichMessage",
     {
       chat_id: chatId,
+      ...(options.silent && { disable_notification: true }),
       ...(options.keyboard && { reply_markup: { inline_keyboard: options.keyboard } }),
       ...(options.replyTo && {
         reply_parameters: {
@@ -575,6 +576,8 @@ export async function postMessage(
   options: {
     keyboard?: Keyboard;
     replyTo?: number;
+    /** Без звука: человек и так знает, что это за сообщение. */
+    silent?: boolean;
     /**
      * Открыть у человека ответ на это сообщение, с подсказкой в поле ввода. В группе ответ
      * на сообщение бота доходит до него и при включённой приватности. `selective` — только
@@ -588,6 +591,7 @@ export async function postMessage(
     text,
     parse_mode: "HTML",
     link_preview_options: { is_disabled: true },
+    ...(options.silent && { disable_notification: true }),
     ...(options.keyboard && { reply_markup: { inline_keyboard: options.keyboard } }),
     ...(options.forceReply && {
       reply_markup: {
@@ -633,6 +637,14 @@ export async function editMessage(
  */
 function isSameMessage(cause: unknown): boolean {
   return cause instanceof TelegramError && /not modified/i.test(cause.message);
+}
+
+/**
+ * Убрать своё сообщение. Телеграм разрешает это только первые 48 часов: более старое
+ * вызывающий сжимает в строку.
+ */
+export async function deleteMessage(chatId: string, messageId: number): Promise<void> {
+  await callBotApi("deleteMessage", { chat_id: chatId, message_id: messageId });
 }
 
 /** «Печатает…» в шапке чата на несколько секунд: видно, что бот занят ответом. */

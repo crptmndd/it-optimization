@@ -7,14 +7,26 @@ import { deleteAttachments } from "../crm/tasks/attachments.js";
 import { reachableTask, updateTask, type UpdateTaskInput } from "../crm/tasks/service.js";
 import { prisma } from "../db.js";
 import { env } from "../env.js";
-import { hasPendingNotice } from "./intake/cards.js";
 import { loadPeople } from "./intake/parse.js";
 import { afterTaskUpdate } from "./after-update.js";
 import { ONLY_FILES } from "../crm/tasks/attachment-dto.js";
 import { editableNotes, editableText } from "./note-edit.js";
 import { isPrivateChat } from "./notifications.js";
 import { askForInput } from "./pending.js";
-import { inOrder, markShown, refreshTaskMessage, touchTask } from "./task-live.js";
+import {
+  closePeople,
+  filesRemoved,
+  openPeople,
+  peopleChange,
+  signed,
+} from "./changes.js";
+import {
+  inOrder,
+  markShown,
+  refreshTaskMessage,
+  resendTask,
+  touchTask,
+} from "./task-live.js";
 import { isPicture } from "./task-media.js";
 import { showScreen, withKeyboard, type Screen } from "./task-screen.js";
 import { countFiles, isVoiceNote } from "./task-text.js";
@@ -28,7 +40,6 @@ import {
 import type { TeamUser } from "./team-user.js";
 import {
   answerCallback,
-  escapeHtml,
   type InlineButton,
   type Keyboard,
   type TgCallbackQuery,
@@ -335,6 +346,7 @@ export async function handleEdit(
   const message = query.message!;
   const chatId = String(message.chat.id);
   const target = { chatId, messageId: message.message_id };
+  const menuKey = `${chatId}:${message.message_id}`;
   const parts = (query.data ?? "").split(":");
   const action = parts[1] ?? "";
   // `e:menu:<id>` — кнопка в самом сообщении о задаче, вид берётся из его кнопок.
@@ -360,7 +372,7 @@ export async function handleEdit(
   const show = async (menu: Screen, toast?: string) => {
     await Promise.all([
       answerCallback(query.id, toast),
-      inOrder(target, async () => {
+      inOrder(chatId, taskId, async () => {
         await showScreen(chatId, target.messageId, menu, log);
         await markShown(target);
       }),
@@ -371,17 +383,32 @@ export async function handleEdit(
   const noFiles = async (toast: string) =>
     show(await mainMenu(task, view, presser), toast);
 
-  /** Правка задачи, журнал, уведомления и сообщение в прежнем виде со строкой внизу. */
-  const apply = async (input: UpdateTaskInput, footer: string, notify = true) => {
+  /**
+   * Задача после правки: в личке — заново, вниз чата, с пометкой, что изменилось, а в общем
+   * чате — на месте: там её видят все, и переезжать ей незачем.
+   */
+  const showEdited = async (changes: string[], toast?: string) => {
+    const shown =
+      isPrivateChat(chatId) && changes.length > 0
+        ? resendTask(chatId, task.id, { view, changes, replaces: target.messageId }, log)
+        : refreshTaskMessage(
+            { ...target, view, taskId: task.id, footer: changes.join("\n") || undefined },
+            log,
+          );
+    await Promise.all([answerCallback(query.id, toast), shown]);
+  };
+
+  /** Правка задачи, журнал и уведомления. Возвращает пометки, `null` — не вышло. */
+  const apply = async (input: UpdateTaskInput): Promise<string[] | null> => {
     const result = await updateTask(presser.viewer, task.id, input);
     if (!result.ok) {
       await answerCallback(
         query.id,
         result.code === 404 ? "Эта задача вам недоступна." : result.error,
       );
-      return false;
+      return null;
     }
-    const audited = auditAs(
+    await auditAs(
       presser.viewer.id,
       {
         entity: "tasks",
@@ -391,39 +418,22 @@ export async function handleEdit(
       },
       log,
     );
-    if (notify) {
-      afterTaskUpdate(
-        {
-          existing: result.existing,
-          task: result.task,
-          actor: { id: presser.viewer.id, name: presser.name },
-        },
-        log,
-      );
-    } else {
-      touchTask(task.id, log);
-    }
-    if (footer) {
-      await Promise.all([
-        audited,
-        answerCallback(query.id),
-        refreshTaskMessage(
-          {
-            ...target,
-            view,
-            taskId: task.id,
-            footer: `${footer} · ${escapeHtml(presser.name)}`,
-          },
-          log,
-        ),
-      ]);
-    } else {
-      await audited;
-    }
-    return true;
+    return afterTaskUpdate(
+      {
+        existing: result.existing,
+        task: result.task,
+        actor: { id: presser.viewer.id, name: presser.name },
+      },
+      log,
+    );
   };
 
-  /** Удалить файлы, записать в журнал и вернуть сообщение в его вид со строкой внизу. */
+  const change = async (input: UpdateTaskInput) => {
+    const changes = await apply(input);
+    if (changes) await showEdited(changes);
+  };
+
+  /** Удалить файлы, записать в журнал и показать задачу уже без них. */
   const removeFiles = async (ids: string[]) => {
     const removed = await deleteAttachments(task.id, ids);
     if (removed.length === 0) {
@@ -432,8 +442,8 @@ export async function handleEdit(
         ? show(menu, "Эти файлы уже удалены")
         : noFiles("Файлов у задачи уже нет");
     }
-    const footer = `🗑 Удалено файлов: ${removed.length} · ${escapeHtml(presser.name)}`;
-    touchTask(task.id, log, footer);
+    const changes = [filesRemoved(removed, presser.name)];
+    touchTask(task.id, log, { changes, by: presser.viewer.id });
     await Promise.all([
       auditAs(
         presser.viewer.id,
@@ -445,8 +455,7 @@ export async function handleEdit(
         },
         log,
       ),
-      answerCallback(query.id, `Удалено файлов: ${removed.length}`),
-      refreshTaskMessage({ ...target, view, taskId: task.id, footer }, log),
+      showEdited(changes, `Удалено файлов: ${removed.length}`),
     ]);
   };
 
@@ -500,12 +509,11 @@ export async function handleEdit(
       if (files.length === 0) return noFiles("Файлов у задачи уже нет");
       return removeFiles(files.map((file) => file.id));
     }
-    case "back":
-      await Promise.all([
-        answerCallback(query.id),
-        refreshTaskMessage({ ...target, view, taskId: task.id }, log),
-      ]);
-      return;
+    case "back": {
+      const before = closePeople(menuKey);
+      const moved = before && peopleChange(before, task.developers);
+      return showEdited(moved ? [signed(moved, presser.name)] : []);
+    }
     case "title":
     case "note":
     case "due":
@@ -564,11 +572,7 @@ export async function handleEdit(
     case "ps": {
       const priority = PRIORITIES.find((option) => option.code === extra);
       if (!priority) return answerCallback(query.id);
-      await apply(
-        { priority: priority.value },
-        priority.label.replace(" ", " Важность: "),
-      );
-      return;
+      return change({ priority: priority.value });
     }
     case "ppl":
       return show(await peopleMenu(task, view));
@@ -580,10 +584,8 @@ export async function handleEdit(
         : [...task.developers, name];
       const problem = await assertDevelopers(developers);
       if (problem) return answerCallback(query.id, problem);
-      // Задачу только что поставили из сообщения, и уведомление ещё ждёт своей минуты:
-      // оно само прочтёт новый список, второе сообщение человеку не нужно.
-      const saved = await apply({ developers }, "", !hasPendingNotice(task.id));
-      if (!saved) return;
+      openPeople(menuKey, task.developers);
+      if (!(await apply({ developers }))) return;
       const fresh = await loadTask(task.id, presser);
       if (fresh) await show(await peopleMenu(fresh, view));
       return;
@@ -591,15 +593,11 @@ export async function handleEdit(
     case "proj":
       return show(await projectMenu(task, view, presser));
     case "pj": {
-      if (extra === "none") {
-        await apply({ projectId: null }, "📁 Без проекта");
-        return;
-      }
+      if (extra === "none") return change({ projectId: null });
       const projects = await projectsFor(presser);
       const project = projects.find((item) => shortKey(item.id) === extra);
       if (!project) return answerCallback(query.id, "Этот проект вам недоступен.");
-      await apply({ projectId: project.id }, `📁 Проект: ${escapeHtml(project.title)}`);
-      return;
+      return change({ projectId: project.id });
     }
     default:
       await answerCallback(query.id);

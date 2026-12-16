@@ -142,3 +142,9 @@ export function rememberQuestion(
 export function recallQuestion(chatId: string, messageId: number): TaskQuery | null {
   return asked.get(`${chatId}:${messageId}`) ?? null;
 }
+
+/** Ответ переехал в новое сообщение: «Назад» в нём должно вернуть тот же список. */
+export function moveQuestion(chatId: string, from: number, to: number): void {
+  const query = recallQuestion(chatId, from);
+  if (query) rememberQuestion(chatId, to, query);
+}

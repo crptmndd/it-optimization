@@ -1,4 +1,3 @@
-import type { TaskPriority } from "@prisma/client";
 import { z } from "zod";
 import { auditAs } from "../../audit.js";
 import { createNote, NOTE_MAX_LENGTH } from "../../crm/notes.js";
@@ -11,9 +10,16 @@ import {
 } from "../../crm/tasks/service.js";
 import { prisma } from "../../db.js";
 import { env } from "../../env.js";
-import { afterTaskUpdate } from "../after-update.js";
+import { afterTaskUpdate, statusFooter } from "../after-update.js";
 import { isPrivateChat } from "../notifications.js";
-import { touchTask } from "../task-live.js";
+import {
+  filesAdded,
+  NOTE_ADDED,
+  PRIORITY_LABEL,
+  signed,
+  subtaskChange,
+} from "../changes.js";
+import { resendTask, touchTask } from "../task-live.js";
 import { mediaOf, taskKeyboard } from "../task-text.js";
 import type { TeamUser } from "../team-user.js";
 import { escapeHtml, postMessage } from "../telegram.js";
@@ -57,13 +63,6 @@ const STATUS_LABEL: Record<string, string> = {
   in_progress: "В работе",
   done: "Готово",
   cancelled: "Отменена",
-};
-
-const PRIORITY_LABEL: Record<TaskPriority, string> = {
-  low: "Низкая",
-  normal: "Обычная",
-  important: "Высокая",
-  high: "Срочно",
 };
 
 const RULES = `Верни только JSON без пояснений и без markdown, вида:
@@ -163,6 +162,8 @@ export async function handleTaskReply(
     context: IntakeContext;
     chatId: string;
     replyTo: number;
+    /** Сообщение о задаче, на которое ответили. */
+    quoted?: number;
   },
   log: Log,
 ): Promise<void> {
@@ -180,8 +181,16 @@ export async function handleTaskReply(
   const subtask = Boolean(task.parentId);
   // Файлы, заметки и новые подзадачи ложатся в верхнюю задачу: своего окна у подзадачи нет.
   const owner = task.parentId ?? task.id;
-  const who = escapeHtml(author.name);
+  const by = author.viewer.id;
   const lines: string[] = [];
+  /** Те же правки пометками над задачей, когда она придёт заново. */
+  const marks: string[] = [];
+  const mark = (change: string) => {
+    marks.push(change);
+    touchTask(owner, log, { changes: [change], by });
+  };
+  /** Статус — ход дела, а не правка: он встаёт строкой под задачей. */
+  let moved: string | undefined;
   const problems: string[] = [];
 
   // Только файлы, без слов — разбирать нечего, модель не нужна.
@@ -208,9 +217,9 @@ export async function handleTaskReply(
   }
 
   const files = await attachFiles(owner, input.files, author.viewer.id, log);
-  if (files.saved > 0) {
-    lines.push(`📎 Прикреплено файлов: ${files.saved}`);
-    touchTask(owner, log, `📎 Прикреплён файл · ${who}`);
+  if (files.saved.length > 0) {
+    lines.push(`📎 Прикреплено файлов: ${files.saved.length}`);
+    mark(filesAdded(files.saved, author.name));
   }
   problems.push(...files.problems);
 
@@ -223,8 +232,8 @@ export async function handleTaskReply(
     lines.push(subtask ? "💬 Комментарий сохранён в задаче" : "💬 Комментарий сохранён");
     // Только с комментарием: «перенеси на пятницу» голосом — команда, слушать её незачем.
     const voice = await attachFiles(owner, input.recordings, author.viewer.id, log);
-    touchTask(owner, log, `💬 Новая заметка · ${who}`);
-    if (voice.saved > 0) lines.push("🎙 Голосовое сохранено");
+    mark(signed(NOTE_ADDED, author.name));
+    if (voice.saved.length > 0) lines.push("🎙 Голосовое сохранено");
     problems.push(...voice.problems);
   }
 
@@ -285,7 +294,7 @@ export async function handleTaskReply(
         },
         log,
       );
-      afterTaskUpdate(
+      const changes = afterTaskUpdate(
         {
           existing: result.existing,
           task: result.task,
@@ -293,6 +302,10 @@ export async function handleTaskReply(
         },
         log,
       );
+      marks.push(...changes);
+      if (update.status) {
+        moved = statusFooter(task.status, update.status, author.name);
+      }
       current = (await loadTask(task.id, author)) ?? current;
       if (update.status) lines.push(statusLine(update.status));
       if (update.dueAt !== undefined) {
@@ -340,10 +353,21 @@ export async function handleTaskReply(
       log,
     );
     lines.push(`🧩 Подзадача: ${escapeHtml(itemTitle)}`);
-    touchTask(owner, log, `🧩 Новая подзадача · ${who}`);
+    mark(subtaskChange("added", itemTitle, author.name));
   }
 
-  for (const problem of problems) lines.push(`⚠️ Не получилось: ${escapeHtml(problem)}`);
+  const trouble = problems.map((problem) => `⚠️ Не получилось: ${escapeHtml(problem)}`);
+  // В личке вместо «комментарий сохранён» приходит сама задача с этой пометкой. Подзадаче
+  // так нельзя: заметки и файлы легли в её родителя, и в ней самой их не видно.
+  if ((marks.length > 0 || moved) && !subtask && isPrivateChat(chatId)) {
+    const update = { changes: marks, footer: moved, replaces: input.quoted };
+    await Promise.all([
+      trouble.length > 0 ? say(trouble.join("\n")) : undefined,
+      resendTask(chatId, task.id, update, log),
+    ]);
+    return;
+  }
+  lines.push(...trouble);
   // Реакция ничего не изменила — и ответа нет.
   if (lines.length === 0) return;
   await say(

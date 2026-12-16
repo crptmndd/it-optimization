@@ -6,11 +6,11 @@ import { attachmentRoutes } from "./attachments.js";
 import { requireAdmin, requireTeam } from "../../auth/guard.js";
 import { prisma } from "../../db.js";
 import { afterTaskUpdate } from "../../notify/after-update.js";
+import { NOTE_ADDED, NOTE_EDITED, signed, subtaskChange } from "../../notify/changes.js";
 import { actorName } from "../../notify/notifications.js";
 import { editableText, rewritten } from "../../notify/note-edit.js";
 import { touchTask } from "../../notify/task-live.js";
 import { announceTask } from "../../notify/task-notify.js";
-import { escapeHtml } from "../../notify/telegram.js";
 import { taskScope } from "../access.js";
 import { invalidInput } from "../http.js";
 import {
@@ -50,9 +50,14 @@ const noteParams = z.object({ id: z.string().uuid(), noteId: z.string().uuid() }
 /** `was` — текст, который человек видел: правка поверх чужой свежей правки не проходит. */
 const editNoteBody = createNoteBody.extend({ was: z.string().max(NOTE_MAX_LENGTH) });
 
-/** Подпись под сообщением бота: кто поправил задачу. */
+/** Кто поправил задачу — для пометки в сообщении бота о ней. */
 function who(request: FastifyRequest): string {
-  return escapeHtml(actorName(request.user!));
+  return actorName(request.user!);
+}
+
+/** Задачу поправили: бот пришлёт её заново с этой пометкой. */
+function edited(request: FastifyRequest, taskId: string, change: string): void {
+  touchTask(taskId, request.log, { changes: [change], by: request.user!.id });
 }
 
 /**
@@ -172,7 +177,7 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
     }
     // Новая подзадача встаёт строкой в сообщения о своей задаче.
     if (task.parentId) {
-      touchTask(task.parentId, request.log, `🧩 Новая подзадача · ${who(request)}`);
+      edited(request, task.parentId, subtaskChange("added", task.title, who(request)));
     }
 
     return reply.code(201).send({ task: toTaskDto(task) });
@@ -299,7 +304,7 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
         action: archived ? "archive" : "unarchive",
       });
       const footer = archived ? "☑️ Проверено, в архиве" : "📤 Возвращена из архива";
-      touchTask(task.id, request.log, `${footer} · ${who(request)}`);
+      touchTask(task.id, request.log, { footer: signed(footer, who(request)) });
       return reply.send({ task: toTaskDto(task) });
     };
 
@@ -329,8 +334,10 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
       action: "delete",
       diff: { title: task.title, status: task.status },
     });
-    touchTask(task.id, request.log, `🗑 Удаление · ${who(request)}`);
-    if (task.parentId) touchTask(task.parentId, request.log);
+    touchTask(task.id, request.log, { footer: signed("🗑 Удаление", who(request)) });
+    if (task.parentId) {
+      edited(request, task.parentId, subtaskChange("removed", task.title, who(request)));
+    }
 
     return reply.code(204).send();
   });
@@ -382,7 +389,7 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
           action: "update",
           diff: { fields: ["note"], noteId: note.id },
         });
-        touchTask(id, request.log, `📝 Текст исправлен · ${who(request)}`);
+        edited(request, id, signed(NOTE_EDITED, who(request)));
       }
       const notes = await listNotes("task", id, viewer);
       return reply.send({ note: notes.find((item) => item.id === note.id) });
@@ -397,7 +404,7 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
       (await prisma.task.count({ where: reachableTask(id, viewer) })) > 0,
     "Задача не найдена",
     requireTeam,
-    (id, request) => touchTask(id, request.log, `💬 Новая заметка · ${who(request)}`),
+    (id, request) => edited(request, id, signed(NOTE_ADDED, who(request))),
   );
 
   await attachmentRoutes(app);

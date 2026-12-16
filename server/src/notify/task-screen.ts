@@ -276,7 +276,7 @@ export async function postScreen(
   chatId: string,
   screen: Screen,
   log: Log,
-  options: { replyTo?: number } = {},
+  options: { replyTo?: number; silent?: boolean } = {},
 ): Promise<number> {
   const rich = richFor(chatId, screen);
   if (rich) {

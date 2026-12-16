@@ -1,19 +1,29 @@
 import { auditAs } from "../../audit.js";
-import { WITH_MEMBER } from "../../auth/session.js";
-import {
-  isAdmin,
-  liveTask,
-  memberNameOf,
-  taskScope,
-  type Viewer,
-} from "../../crm/access.js";
+import { isAdmin, liveTask, taskScope, type Viewer } from "../../crm/access.js";
 import { assertDevelopers } from "../../crm/people.js";
 import { TASK_RELATIONS } from "../../crm/tasks/dto.js";
 import { isClosed, reachableTask } from "../../crm/tasks/service.js";
 import { prisma } from "../../db.js";
-import { inOrder, rememberMessage, touchTask } from "../task-live.js";
-import { notifyTask } from "../task-notify.js";
+import {
+  closePeople,
+  openPeople,
+  peopleChange,
+  signed,
+  taskChanges,
+} from "../changes.js";
+import { isPrivateChat } from "../notifications.js";
+import {
+  holdNotice,
+  inOrder,
+  isNoticeHeld,
+  releaseNotice,
+  rememberMessage,
+  resendTask,
+  touchTask,
+} from "../task-live.js";
+import { notifyTask, notifyTaskInBackground } from "../task-notify.js";
 import { showScreen } from "../task-screen.js";
+import { teamUserOf, type TeamUser } from "../team-user.js";
 import { answerCallback, type TgCallbackQuery } from "../telegram.js";
 import {
   loadCardTask,
@@ -102,6 +112,7 @@ function fire(taskId: string): Promise<void> {
   if (!entry) return Promise.resolve();
   clearTimeout(entry.timer);
   pending.delete(taskId);
+  releaseNotice(taskId);
   return sendNotice(entry.notice, entry.log).catch((cause: unknown) => {
     entry.log.warn({ err: cause }, "уведомление о задаче из телеграма не отправлено");
   });
@@ -112,6 +123,7 @@ export function scheduleNotice(notice: Notice, log: Log): void {
   if (previous) clearTimeout(previous.timer);
   const timer = setTimeout(() => void fire(notice.taskId), NOTIFY_DELAY_MS);
   pending.set(notice.taskId, { timer, notice, log });
+  holdNotice(notice.taskId);
 }
 
 /**
@@ -131,11 +143,6 @@ export async function flushNotices(): Promise<void> {
   await Promise.race([all, new Promise((resolve) => setTimeout(resolve, 10_000))]);
 }
 
-/** Уведомление о задаче ещё ждёт своей минуты (или задачу отменили до него). */
-export function hasPendingNotice(taskId: string): boolean {
-  return pending.has(taskId) || held.has(taskId);
-}
-
 function hold(taskId: string): void {
   const entry = pending.get(taskId);
   if (!entry) return;
@@ -149,16 +156,6 @@ function release(taskId: string, log: Log): void {
   if (!notice) return;
   held.delete(taskId);
   scheduleNotice(notice, log);
-}
-
-/** Кто нажал кнопку. Как и `/today`, роль читается при каждом нажатии. */
-async function presserOf(telegramId: number): Promise<Viewer | null> {
-  const user = await prisma.user.findFirst({
-    where: { telegramChatId: String(telegramId), disabledAt: null },
-    include: WITH_MEMBER,
-  });
-  if (!user || (user.role !== "admin" && user.role !== "employee")) return null;
-  return { id: user.id, role: user.role, memberName: memberNameOf(user) };
 }
 
 /**
@@ -186,11 +183,12 @@ export async function handleCardAction(query: TgCallbackQuery, log: Log): Promis
     return;
   }
 
-  const viewer = await presserOf(query.from.id);
-  if (!viewer) {
+  const presser = await teamUserOf(query.from.id);
+  if (!presser) {
     await answerCallback(query.id, "Кнопки работают у тех, кто подключил бота в CRM.");
     return;
   }
+  const { viewer, name } = presser;
 
   const task = await loadCardTask(taskId);
   if (!task) {
@@ -238,34 +236,54 @@ export async function handleCardAction(query: TgCallbackQuery, log: Log): Promis
     view = "people";
   }
 
+  const chatId = String(message.chat.id);
+  const target = { chatId, messageId: message.message_id };
+  const menuKey = `${chatId}:${message.message_id}`;
   if (action === "t" && !task.deletedAt) {
-    toast = await togglePerson(viewer, task, key, log);
-  }
-  // Задачу уже могли открыть другие, а в сообщении родителя подзадача стоит строкой.
-  if (["c", "r", "t"].includes(action)) {
+    openPeople(menuKey, task.developers);
+    toast = await togglePerson(presser, task, key, log);
+  } else if (action === "c" || action === "r") {
+    // Задачу уже могли открыть другие, а в сообщении родителя подзадача стоит строкой.
     touchTask(task.id, log);
     if (task.parentId) touchTask(task.parentId, log);
   }
 
-  const target = { chatId: String(message.chat.id), messageId: message.message_id };
+  // Список людей закрыли: теперь задача приходит заново с пометкой, кого добавили. В первую
+  // минуту это ещё постановка, а не правка, и карточка остаётся на месте.
+  const before = action === "d" ? closePeople(menuKey) : undefined;
+  const moved = before && peopleChange(before, task.developers);
+  if (moved && isPrivateChat(chatId) && !isNoticeHeld(task.id)) {
+    const update = {
+      view: "c" as const,
+      changes: [signed(moved, name)],
+      replaces: message.message_id,
+    };
+    await Promise.all([
+      answerCallback(query.id),
+      resendTask(chatId, task.id, update, log),
+    ]);
+    return;
+  }
+
   const redraw = async () => {
     const at = new Date();
     const fresh = await loadCardTask(task.id);
     if (!fresh) return;
     const card = await renderCard(fresh, fresh.deletedAt ? "main" : view);
-    await showScreen(target.chatId, target.messageId, card, log);
+    await showScreen(chatId, target.messageId, card, log);
     await rememberMessage(task.id, target, { view: "c" }, at, log);
   };
   // Одновременно, а не по очереди: каждый вызов — путь до телеграма через туннель.
-  await Promise.all([answerCallback(query.id, toast), inOrder(target, redraw)]);
+  await Promise.all([answerCallback(query.id, toast), inOrder(chatId, task.id, redraw)]);
 }
 
 async function togglePerson(
-  viewer: Viewer,
+  presser: TeamUser,
   task: CardTask,
   key: string,
   log: Log,
 ): Promise<string | undefined> {
+  const { viewer } = presser;
   const names = [
     ...(await loadPeople()).map((person) => person.name),
     ...task.developers,
@@ -295,12 +313,18 @@ async function togglePerson(
     log,
   );
 
+  const added = developers.filter((person) => !task.developers.includes(person));
+  touchTask(task.id, log, {
+    changes: taskChanges(task, updated, presser.name),
+    by: viewer.id,
+    skip: added,
+  });
   // Пока уведомление ждёт, оно само прочтёт новый список. Если уже ушло — пишем только
   // добавленному, как и правка в CRM: снятых и прежних это не касается.
-  const added = developers.includes(name) && name !== memberNameOf(viewer);
-  if (!pending.has(task.id) && !held.has(task.id) && added && !isClosed(updated.status)) {
-    void notifyTask(updated, [name], log, { teamChat: true }).catch((cause: unknown) => {
-      log.warn({ err: cause }, "уведомление о задаче из телеграма не отправлено");
+  if (added.length > 0 && !isNoticeHeld(task.id) && !isClosed(updated.status)) {
+    notifyTaskInBackground(updated, added, log, {
+      teamChat: true,
+      skip: presser.name,
     });
   }
   return undefined;

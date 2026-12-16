@@ -25,7 +25,7 @@ async function touchRestored(id: string, log: FastifyBaseLogger): Promise<void> 
     where: { id },
     select: { parentId: true },
   });
-  touchTask(id, log, "📤 Возвращена из Корзины");
+  touchTask(id, log, { footer: "📤 Возвращена из Корзины" });
   if (task?.parentId) touchTask(task.parentId, log);
 }
 

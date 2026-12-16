@@ -9,10 +9,10 @@ import { audit } from "../../audit.js";
 import { requireTeam } from "../../auth/guard.js";
 import { prisma } from "../../db.js";
 import { env } from "../../env.js";
+import { filesAdded, filesRemoved } from "../../notify/changes.js";
 import { actorName } from "../../notify/notifications.js";
 import { touchTask } from "../../notify/task-live.js";
 import { fileArrived } from "../../notify/task-notify.js";
-import { escapeHtml } from "../../notify/telegram.js";
 import type { Viewer } from "../access.js";
 import { invalidInput } from "../http.js";
 import { INLINE_TYPES, isAudio, toAttachmentDto } from "./attachment-dto.js";
@@ -129,9 +129,13 @@ export async function purgeOrphanAttachments(): Promise<number> {
   return removed;
 }
 
-/** Подпись под сообщением бота о задаче: кто приложил или убрал файл. */
+/** Кто приложил или убрал файл — для пометки в сообщении бота о задаче. */
 function who(request: FastifyRequest): string {
-  return escapeHtml(actorName(request.user!));
+  return actorName(request.user!);
+}
+
+function edited(request: FastifyRequest, taskId: string, change: string): void {
+  touchTask(taskId, request.log, { changes: [change], by: request.user!.id });
 }
 
 /** Задача, к которой человек может прикреплять и смотреть файлы: та же видимость, что в CRM. */
@@ -261,8 +265,7 @@ export async function attachmentRoutes(app: FastifyInstance): Promise<void> {
         diff: { fileName: row.fileName, size: row.size },
       });
       // Сообщение о новой задаче ещё ждёт своих файлов — уйдёт сразу с ними.
-      if (!fileArrived(id))
-        touchTask(id, request.log, `📎 Прикреплён файл · ${who(request)}`);
+      if (!fileArrived(id)) edited(request, id, filesAdded([row], who(request)));
       return reply.code(201).send({ attachment: toAttachmentDto(row) });
     },
   );
@@ -286,7 +289,7 @@ export async function attachmentRoutes(app: FastifyInstance): Promise<void> {
         action: "detach",
         diff: { fileName: row.fileName },
       });
-      touchTask(id, request.log, `🗑 Удалён файл · ${who(request)}`);
+      edited(request, id, filesRemoved([row], who(request)));
       return reply.code(204).send();
     },
   );
@@ -317,8 +320,7 @@ export async function attachmentRoutes(app: FastifyInstance): Promise<void> {
           action: "detach",
           diff: { fileNames: rows.map((row) => row.fileName) },
         });
-        const footer = `🗑 Удалено файлов: ${rows.length} · ${who(request)}`;
-        touchTask(id, request.log, footer);
+        edited(request, id, filesRemoved(rows, who(request)));
       }
       return reply.send({ deleted: rows.map((row) => row.id) });
     },

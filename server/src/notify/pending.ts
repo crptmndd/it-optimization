@@ -17,7 +17,8 @@ import {
   losesText,
 } from "./note-edit.js";
 import { isPrivateChat } from "./notifications.js";
-import { refreshTaskMessage, touchTask } from "./task-live.js";
+import { filesAdded, NOTE_ADDED, NOTE_EDITED, signed } from "./changes.js";
+import { refreshTaskMessage, resendTask, touchTask } from "./task-live.js";
 import type { ViewKind } from "./task-view.js";
 import { teamUserOf, type TeamUser } from "./team-user.js";
 import { escapeHtml, postMessage, type TgMessage } from "./telegram.js";
@@ -63,7 +64,7 @@ interface Pending {
   mutedUntil?: number;
   expiresAt: number;
   /** Сколько файлов уже легло: альбом приходит несколькими сообщениями. */
-  saved: number;
+  saved: { fileName: string; mimeType: string }[];
   problems: string[];
   /** Сообщение без файла уже получило напоминание: второе снимает ожидание. */
   reminded: boolean;
@@ -172,7 +173,7 @@ export async function askForInput(input: {
     ...(input.note &&
       textId !== null && { note: { id: input.note.id, messageId: textId } }),
     expiresAt: Date.now() + WAIT_MS,
-    saved: 0,
+    saved: [],
     problems: [],
     reminded: false,
   });
@@ -254,9 +255,7 @@ async function consumeText(
   }
   stopWaiting(pending);
 
-  let footer: string;
-  // Ответ «готово» уходит вместе с перерисовкой, а не перед ней: каждый — путь до телеграма.
-  let said: Promise<unknown>;
+  let changes: string[];
   if (pending.kind === "title") {
     const title = text.slice(0, 300);
     const result = await updateTask(user.viewer, pending.taskId, { title });
@@ -264,8 +263,6 @@ async function consumeText(
       await say(result.code === 404 ? "Эта задача вам недоступна." : result.error);
       return true;
     }
-    const actor = { id: user.viewer.id, name: user.name };
-    afterTaskUpdate({ existing: result.existing, task: result.task, actor }, log);
     await auditAs(
       user.viewer.id,
       {
@@ -276,8 +273,11 @@ async function consumeText(
       },
       log,
     );
-    said = say(`✏️ Название: ${escapeHtml(title)}`);
-    footer = `✏️ Название изменено · ${escapeHtml(user.name)}`;
+    const actor = { id: user.viewer.id, name: user.name };
+    changes = afterTaskUpdate(
+      { existing: result.existing, task: result.task, actor },
+      log,
+    );
   } else {
     const task = await prisma.task.findFirst({
       where: reachableTask(pending.taskId, user.viewer),
@@ -288,30 +288,48 @@ async function consumeText(
       return true;
     }
     // У подзадачи своего окна нет: её описание встаёт заметкой к родителю.
+    const owner = task.parentId ?? task.id;
     const body = task.parentId ? `К подзадаче «${task.title}»: ${text}` : text;
-    await createNote(
-      "task",
-      task.parentId ?? task.id,
-      user.viewer.id,
-      body.slice(0, NOTE_MAX_LENGTH),
-    );
-    said = say("💬 Описание добавлено");
-    footer = `💬 Описание обновлено · ${escapeHtml(user.name)}`;
-    touchTask(task.parentId ?? task.id, log, footer);
+    await createNote("task", owner, user.viewer.id, body.slice(0, NOTE_MAX_LENGTH));
+    changes = [signed(NOTE_ADDED, user.name)];
+    touchTask(owner, log, { changes, by: user.viewer.id });
   }
 
-  await Promise.all([said, refreshSource(pending, footer, log)]);
+  await showEdited(pending, changes, message.message_id, log);
   return true;
 }
 
-/** Сообщение, под которым нажали кнопку: ответ пришёл, и в нём стоит новое. */
-function refreshSource(pending: Pending, footer: string, log: Log): Promise<void> {
-  return refreshTaskMessage(
-    { ...pending.source, taskId: pending.taskId, footer },
-    log,
-  ).catch((cause: unknown) =>
-    log.warn({ err: cause }, "сообщение о задаче не обновилось"),
-  );
+/**
+ * Ответ принят, задача исправлена. В личке она приходит заново, сразу под ответом, и
+ * отдельное «готово» не нужно: пометка над ней говорит, что именно сделано. В общем чате
+ * задача остаётся на месте, а «готово» идёт ответом.
+ */
+async function showEdited(
+  pending: Pending,
+  changes: string[],
+  replyTo: number,
+  log: Log,
+): Promise<void> {
+  const { source, taskId } = pending;
+  const footer = changes.join("\n") || undefined;
+  const shown = isPrivateChat(source.chatId)
+    ? resendTask(
+        source.chatId,
+        taskId,
+        { view: source.view, changes, replaces: source.messageId },
+        log,
+      )
+    : refreshTaskMessage({ ...source, taskId, footer }, log);
+  const said =
+    footer && !isPrivateChat(source.chatId)
+      ? postMessage(pending.chatId, footer, { replyTo })
+      : undefined;
+  await Promise.all([
+    said,
+    shown.catch((cause: unknown) =>
+      log.warn({ err: cause }, "сообщение о задаче не обновилось"),
+    ),
+  ]);
 }
 
 /**
@@ -408,17 +426,19 @@ async function consumeCorrection(
     log,
   );
 
-  const lines =
+  const fixed =
     result.kind === "pairs"
       ? result.done.map(
           (pair) =>
             `📝 «${escapeHtml(pair.from)}» → «${escapeHtml(pair.to)}»${pair.count > 1 ? `, мест: ${pair.count}` : ""}`,
         )
-      : ["📝 Текст исправлен"];
-  if (missing) lines.push(`⚠️ ${missing}`);
-  const footer = `📝 Текст исправлен · ${escapeHtml(user.name)}`;
-  touchTask(pending.taskId, log, footer);
-  await Promise.all([say(lines.join("\n")), refreshSource(pending, footer, log)]);
+      : [NOTE_EDITED];
+  const changes = fixed.map((line) => signed(line, user.name));
+  touchTask(pending.taskId, log, { changes, by: user.viewer.id });
+  await Promise.all([
+    missing ? say(`⚠️ ${missing}`) : undefined,
+    showEdited(pending, changes, message.message_id, log),
+  ]);
   return true;
 }
 
@@ -458,7 +478,7 @@ async function consumeFile(
 
   // Файлы подзадачи видны в окне родителя: своего окна у неё нет.
   const result = await attachFiles(task.parentId ?? task.id, files, user.viewer.id, log);
-  pending.saved += result.saved;
+  pending.saved.push(...result.saved);
   pending.problems.push(...result.problems);
   pending.expiresAt = Date.now() + WAIT_MS;
 
@@ -473,25 +493,21 @@ async function consumeFile(
 
 async function finishFiles(
   pending: Pending,
-  task: { id: string; parentId: string | null; title: string },
+  task: { id: string; parentId: string | null },
   user: TeamUser,
   replyTo: number,
   log: Log,
 ): Promise<void> {
   stopWaiting(pending);
 
-  const lines =
-    pending.saved > 0
-      ? [`📎 Прикреплено к «${escapeHtml(task.title)}»: ${pending.saved}`]
-      : [];
-  lines.push(...pending.problems.map((problem) => `⚠️ ${escapeHtml(problem)}`));
-  const footer = `📎 Прикреплён файл · ${escapeHtml(user.name)}`;
-  if (pending.saved > 0) touchTask(task.parentId ?? task.id, log, footer);
+  const { saved, problems } = pending;
+  const changes = saved.length > 0 ? [filesAdded(saved, user.name)] : [];
+  const owner = task.parentId ?? task.id;
+  if (saved.length > 0) touchTask(owner, log, { changes, by: user.viewer.id });
+  const trouble = problems.map((problem) => `⚠️ ${escapeHtml(problem)}`).join("\n");
   await Promise.all([
-    lines.length > 0
-      ? postMessage(pending.chatId, lines.join("\n"), { replyTo })
-      : undefined,
-    pending.saved > 0 ? refreshSource(pending, footer, log) : undefined,
+    trouble ? postMessage(pending.chatId, trouble, { replyTo }) : undefined,
+    saved.length > 0 ? showEdited(pending, changes, replyTo, log) : undefined,
   ]);
 }
 
@@ -560,20 +576,14 @@ async function consumeDue(
     },
     log,
   );
-  afterTaskUpdate(
-    {
-      existing: result.existing,
-      task: result.task,
-      actor: { id: user.viewer.id, name: user.name },
-    },
+  const actor = { id: user.viewer.id, name: user.name };
+  const changes = afterTaskUpdate(
+    { existing: result.existing, task: result.task, actor },
     log,
   );
-
-  const line = due ? `📅 Срок: ${formatDate(due, env.TIMEZONE)}` : "📅 Срок снят";
-  await Promise.all([
-    say(line),
-    refreshSource(pending, `${line} · ${escapeHtml(user.name)}`, log),
-  ]);
+  // Срок тот же, что и был: менять нечего, но ответить человеку надо.
+  if (changes.length === 0) await say("Такой срок и стоит.");
+  await showEdited(pending, changes, message.message_id, log);
   return true;
 }
 

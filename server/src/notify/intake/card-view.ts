@@ -4,7 +4,7 @@ import { SUBTASK_ORDER } from "../../crm/tasks/dto.js";
 import { prisma } from "../../db.js";
 import { env } from "../../env.js";
 import { taskScreen, type Screen } from "../task-screen.js";
-import { taskActionRows, taskButton } from "../task-text.js";
+import { headline, taskActionRows, taskButton, type Around } from "../task-text.js";
 import { escapeHtml, type InlineButton, type Keyboard } from "../telegram.js";
 import { loadPeople } from "./parse.js";
 
@@ -47,7 +47,7 @@ function rows<T>(items: T[], size: number): T[][] {
 export async function renderCard(
   task: CardTask,
   view: CardView,
-  footer?: string | null,
+  around: Around = {},
 ): Promise<Screen> {
   if (task.deletedAt) {
     return {
@@ -60,7 +60,11 @@ export async function renderCard(
   const cancel: InlineButton = { text: "🗑 Отменить", callback_data: `c:${task.id}` };
   const common = {
     task,
-    intro: task.parent ? "✅ Добавил подзадачу" : "✅ Поставил задачу",
+    intro: headline(
+      around,
+      task,
+      task.parent ? "✅ Добавил подзадачу" : "✅ Поставил задачу",
+    ),
     // В уведомлении проекта нет по шаблону владельца, а здесь он нужен: автор проверяет,
     // куда модель положила задачу.
     project: true,
@@ -89,14 +93,14 @@ export async function renderCard(
     ];
     return taskScreen({
       ...common,
-      footer: [footer, ask].filter(Boolean).join("\n\n"),
+      footer: [around.footer, ask].filter(Boolean).join("\n\n"),
       keyboard: () => keyboard,
     });
   }
 
   return taskScreen({
     ...common,
-    footer,
+    footer: around.footer,
     // Сверху — те же действия, что под уведомлением: карточку видит автор, и задачу,
     // поставленную себе, закрывают отсюда же. Ниже свои кнопки карточки, ссылка в CRM —
     // внизу. У подзадачи своей карточки в CRM нет, открывается родитель.

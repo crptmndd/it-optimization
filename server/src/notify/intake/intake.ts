@@ -6,6 +6,7 @@ import { OPEN_TASK_STATUSES } from "../../crm/tasks/dto.js";
 import { createTask } from "../../crm/tasks/service.js";
 import { prisma } from "../../db.js";
 import { env } from "../../env.js";
+import { subtaskChange } from "../changes.js";
 import { isPrivateChat } from "../notifications.js";
 import { flushTouches, rememberMessage, taskOfMessage, touchTask } from "../task-live.js";
 import { releaseAll } from "../task-notify.js";
@@ -397,10 +398,12 @@ async function sourceOf(
  * Задача, на сообщение о которой ответили: уведомление, карточку или задачу из `/tasks`.
  * Ответ — это разговор о ней, а не новая задача: его разбирает `handleTaskReply`.
  */
-async function replyTargetOf(messages: TgMessage[]): Promise<string | null> {
+async function replyTargetOf(
+  messages: TgMessage[],
+): Promise<{ taskId: string; messageId: number } | null> {
   for (const message of messages) {
-    const id = await quotedTask(message);
-    if (id) return id;
+    const taskId = await quotedTask(message);
+    if (taskId) return { taskId, messageId: message.reply_to_message!.message_id };
   }
   return null;
 }
@@ -597,7 +600,10 @@ async function processBundle(bundle: Bundle, log: Log): Promise<void> {
       const files = await attachFiles(target, attach, author.viewer.id, log);
       extras.push(...files.problems.map((problem) => `⚠️ ${problem}`));
       if (plan.parentId) {
-        touchTask(plan.parentId, log, `🧩 Новая подзадача · ${escapeHtml(author.name)}`);
+        touchTask(plan.parentId, log, {
+          changes: [subtaskChange("added", plan.title, author.name)],
+          by: author.viewer.id,
+        });
       }
       const at = new Date();
       const task = await loadCardTask(outcome.taskId);
@@ -605,7 +611,7 @@ async function processBundle(bundle: Bundle, log: Log): Promise<void> {
       // Никого не назвали или назвали не того — сразу список людей, а не кнопка к нему.
       const view = task.developers.length === 0 ? "people" : "main";
       const footer = extras.map(escapeHtml).join("\n");
-      const messageId = await say(await renderCard(task, view, footer));
+      const messageId = await say(await renderCard(task, view, { footer }));
       const message = { chatId: bundle.chatId, messageId };
       await rememberMessage(task.id, message, { view: "c", footer }, at, log);
     }
@@ -628,7 +634,7 @@ async function processReply(
   messages: TgMessage[],
   anchor: TgMessage,
   author: TeamUser,
-  taskId: string,
+  target: { taskId: string; messageId: number },
   log: Log,
 ): Promise<void> {
   await sendTyping(bundle.chatId).catch(() => {});
@@ -645,7 +651,7 @@ async function processReply(
     await handleTaskReply(
       {
         author,
-        taskId,
+        taskId: target.taskId,
         source: source.text,
         plain: source.plain,
         files,
@@ -653,6 +659,7 @@ async function processReply(
         context,
         chatId: bundle.chatId,
         replyTo: anchor.message_id,
+        quoted: target.messageId,
       },
       log,
     );

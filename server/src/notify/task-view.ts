@@ -4,7 +4,7 @@ import { prisma } from "../db.js";
 import { loadCardTask, renderCard } from "./intake/card-view.js";
 import type { ListKind } from "./my-tasks.js";
 import { taskScreen, type Screen } from "./task-screen.js";
-import { taskKeyboard } from "./task-text.js";
+import { headline, taskKeyboard, type Around } from "./task-text.js";
 import type { Keyboard } from "./telegram.js";
 
 /**
@@ -28,14 +28,6 @@ export const TASK_VIEW = {
 
 export type ViewTask = Prisma.TaskGetPayload<{ include: typeof TASK_VIEW }>;
 
-/** Строки вокруг задачи: что случилось до и после неё. */
-export interface Around {
-  intro?: string | null;
-  /** Статус, при котором верна `intro`: «Выполнено — проверьте» не про задачу в работе. */
-  introStatus?: string | null;
-  footer?: string | null;
-}
-
 /**
  * Задача тем же видом, что и уведомление о ней, плюс строка о последнем действии.
  * Проект показывается только в задаче из списка: в уведомлении его нет по шаблону
@@ -46,10 +38,9 @@ export function renderTask(
   options: Around & { back?: ListKind } = {},
 ): Promise<Screen> {
   const { back } = options;
-  const introHolds = task.status === options.introStatus && !task.archivedAt;
   return taskScreen({
     task,
-    intro: introHolds ? options.intro : null,
+    intro: headline(options, task, null),
     footer: options.footer,
     project: Boolean(back),
     keyboard: (hidden) => {
@@ -119,7 +110,7 @@ export async function renderView(
 ): Promise<Screen | null> {
   if (view === "c") {
     const card = await loadCardTask(taskId);
-    return card ? renderCard(card, "main", around.footer) : null;
+    return card ? renderCard(card, "main", around) : null;
   }
   const fresh = await prisma.task.findUnique({
     where: { id: taskId },

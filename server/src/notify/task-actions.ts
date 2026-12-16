@@ -22,7 +22,13 @@ import { weeklyReport } from "./weekly.js";
 import { handleEdit } from "./task-edit.js";
 import { sendTaskFiles, sendTaskVoices } from "./task-files.js";
 import { sendTaskNotes } from "./task-notes.js";
-import { forgetMessage, inOrder, refreshTaskMessage, touchTask } from "./task-live.js";
+import {
+  forgetMessage,
+  inOrder,
+  refreshTaskMessage,
+  taskOfMessage,
+  touchTask,
+} from "./task-live.js";
 import { countFiles, countVoices } from "./task-text.js";
 import { listKindOf, viewOf } from "./task-view.js";
 import { teamUserOf, type TeamUser } from "./team-user.js";
@@ -152,9 +158,10 @@ export async function handleTaskAction(query: TgCallbackQuery, log: Log): Promis
       message.message_id,
     );
     const target = { chatId, messageId: message.message_id };
+    const opened = (await taskOfMessage(target)) ?? "";
     await Promise.all([
       answerCallback(query.id),
-      inOrder(target, async () => {
+      inOrder(chatId, opened, async () => {
         await forgetMessage(target);
         await editMessage(chatId, target.messageId, list.text, list.keyboard ?? []);
       }),
@@ -241,7 +248,7 @@ export async function handleTaskAction(query: TgCallbackQuery, log: Log): Promis
     );
     const footer = `☑️ Проверено, в архиве · ${escapeHtml(presser.name)}`;
     // Исполнитель и другие админы видят в своих сообщениях, что задачу уже приняли.
-    touchTask(taskId, log, footer);
+    touchTask(taskId, log, { footer, by: presser.viewer.id });
     const target = { chatId, messageId: message.message_id, view, taskId, footer };
     await Promise.all([
       answerCallback(query.id, "Проверено — задача в архиве"),

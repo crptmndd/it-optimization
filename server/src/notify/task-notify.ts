@@ -4,7 +4,7 @@ import { isClosed } from "../crm/tasks/service.js";
 import { prisma } from "../db.js";
 import { canNotify, env } from "../env.js";
 import { accountChatsOf, isPrivateChat, mention } from "./notifications.js";
-import { sendTaskMessage } from "./task-live.js";
+import { holdNotice, releaseNotice, sendTaskMessage } from "./task-live.js";
 import { taskScreen } from "./task-screen.js";
 import { subtasksOf, taskKeyboard, type TaskNotice } from "./task-text.js";
 import { escapeHtml, trySendMessage } from "./telegram.js";
@@ -183,6 +183,7 @@ export function announceTask(
     send: files > 0 ? send : () => tell(task),
     log,
   });
+  holdNotice(task.id);
   if (files <= 0) void release(task.id);
 }
 
@@ -191,6 +192,7 @@ function release(taskId: string): Promise<void> {
   if (!entry) return Promise.resolve();
   clearTimeout(entry.timer);
   waitingFiles.delete(taskId);
+  releaseNotice(taskId);
   return entry.send().catch((cause: unknown) => {
     entry.log.warn({ err: cause }, "уведомление о задаче не отправлено");
   });
